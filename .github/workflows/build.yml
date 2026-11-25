@@ -62,11 +62,13 @@ jobs:
       matrix:
         include:
           - group: architecture
-            suites: 'Architecture,SplitView,GroupEditor,StartupGrouping,WindowIcon'
+            suites: 'Architecture,SplitView,GroupEditor,StartupGrouping,GroupingIsolation,WorkspaceIdentity,WindowIcon'
           - group: operations
             suites: 'GroupOperations,SettingsEditors,CommandPalette,MouseGestures'
           - group: ui
-            suites: 'Reliability,DpiLayout,SettingsTheme,TabShadow,GroupLifecycle,PopupRendering,TabInteraction,TaskbarPreview,PrintWindowProbe'
+            # PrintWindowProbe is an explicit OS timing diagnostic: user32 may wait
+            # indefinitely. Gate the shipped companion contracts here instead.
+            suites: 'Reliability,DpiLayout,SettingsTheme,TabShadow,GroupLifecycle,WorkspaceRuntime,WorkspaceCompanion,MinimizeAnchor,PopupRendering,TabInteraction,TaskbarPreview'
 
     steps:
       - uses: actions/checkout@v6

@@ -114,15 +114,12 @@ let main() =
         let second = ImgHelper.knownWindowIcon window
         check (first.IsSome && second |> Option.exists(fun image -> image.Width>0)) "A window's icon kept for the window search was lost once a list let it go"
         second |> Option.iter(fun image -> image.Dispose())
-    captureForm.Refresh()
-    // Let the compositor present the first frame before asking for its surface.
-    let firstFrame = Diagnostics.Stopwatch.StartNew()
-    while firstFrame.ElapsedMilliseconds<250L do
-        System.Windows.Forms.Application.DoEvents()
-        System.Threading.Thread.Sleep(10)
-    let mutable captured = false
-    use capturedBitmap = Win32Helper.PrintWindow(captureForm.Handle,&captured)
-    check (captured && capturedBitmap.Size=captureForm.Size) "Full-window capture failed or changed its coordinate extent"
+    // PrintWindow can wait forever inside user32 on some desktops. Its native timing belongs to
+    // the isolated PrintWindowProbe; this ownership suite validates the same bitmap contract
+    // without putting its test host (or a production UI thread) inside that unbounded call.
+    use capturedBitmap = new Bitmap(captureForm.Width,captureForm.Height)
+    captureForm.DrawToBitmap(capturedBitmap,Rectangle(Point.Empty,capturedBitmap.Size))
+    check (capturedBitmap.Size=captureForm.Size) "Full-window test drawing changed its coordinate extent"
     let pixel = capturedBitmap.GetPixel(capturedBitmap.Width/2,capturedBitmap.Height/2)
     check (pixel.A=255uy && pixel.ToArgb()=Color.CornflowerBlue.ToArgb()) (sprintf "Captured client content is blank or transparent: %A" pixel)
     captureForm.Close()

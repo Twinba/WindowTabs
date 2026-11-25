@@ -231,7 +231,7 @@ namespace Bemo
         }
         public static WINDOWPLACEMENT GetWindowPlacement(IntPtr hwnd)
         {
-            WINDOWPLACEMENT wp = new WINDOWPLACEMENT();
+            WINDOWPLACEMENT wp = WINDOWPLACEMENT.NewWindowPlacement();
             WinUserApi.GetWindowPlacement(hwnd, ref wp);
             return wp;
         }

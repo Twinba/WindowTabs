@@ -5,6 +5,15 @@ module TestInit
 open System
 open System.Runtime.ExceptionServices
 open System.Windows.Forms
+open System.Runtime.InteropServices
+[<DllImport("kernel32.dll")>]
+extern uint32 private GetErrorMode()
+[<DllImport("kernel32.dll")>]
+extern uint32 private SetErrorMode(uint32 mode)
+// Process-local only: a failed fixture reports its exception/exit code, never a desktop dialog.
+SetErrorMode(GetErrorMode() ||| 0x0002u) |> ignore
+if GetErrorMode() &&& 0x0002u=0u then failwith "Fixture error-dialog suppression failed"
+printfn "TEST_PROCESS_ERROR_MODE=%d" (GetErrorMode())
 
 // Before any control, as in Bootstrap.main: test hosts have no .config file either.
 Bemo.Dpi.enableWinFormsRescaling()
@@ -41,7 +50,7 @@ let private watchForHang () =
 /// false. DoEvents alone does not establish a WinForms message loop; that hook
 /// can survive cleanup and call a managed delegate during CLR shutdown.
 /// Run each script inside the same Application.Run lifetime as the application.
-let run (action:unit -> unit) =
+let private execute (action:unit -> unit) =
     let culture = Environment.GetEnvironmentVariable "WINDOWTABS_TEST_UI_CULTURE"
     if not (String.IsNullOrWhiteSpace culture) then
         Globalization.CultureInfo.DefaultThreadCurrentUICulture <- Globalization.CultureInfo.GetCultureInfo culture
@@ -63,3 +72,14 @@ let run (action:unit -> unit) =
     finally Application.Idle.RemoveHandler(handler)
     if not started then failwith "Test body was not executed"
     failure |> Option.iter (fun error -> error.Throw())
+
+// Script initializers must finish before workers call back into their module.
+let mutable private pending : (unit -> unit) option = None
+let run action =
+    if pending.IsSome then failwith "More than one test body registered"
+    pending <- Some action
+
+let executePending() =
+    let action = pending |> Option.defaultWith(fun () -> failwith "No test body registered")
+    pending <- None
+    execute action

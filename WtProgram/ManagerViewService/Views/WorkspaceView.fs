@@ -293,7 +293,17 @@ type WorkspaceView() as this =
     member this.newButton : Button = Cell.cacheProp this <| fun() ->
         let btn = SettingsUi.button (tr Strings.Workspaces.saveCurrent)
         btn.Enabled <- not this.wm.isReadOnly
-        btn.Click.Add <| fun _ -> this.wm.create()
+        btn.Click.Add <| fun _ ->
+            try
+                let groups = Services.desktop.groups.list |> List.choose(fun group ->
+                    let windows = group.windows.list
+                    if windows.IsEmpty || (windows |> List.exists(fun hwnd -> (WorkspaceRuntime.registry.Owner hwnd).IsSome || WorkspaceRuntime.unresolved hwnd)) then None
+                    else
+                        let caption = windows |> List.map(fun hwnd -> (OS().windowFromHwnd hwnd).text) |> String.concat " | "
+                        Some(caption,(group :?> GroupInfo).group.groupToken))
+                WorkspaceDialogs.pick (btn.FindForm()) (tr Strings.Workspaces.chooseGroups) groups ignore (Some "")
+                |> Option.iter(fun (name,tokens) -> this.wm.create(groups=tokens,name=name))
+            with error -> Alert.show AlertKind.Warning (tr Strings.Workspaces.invalidSetting) error.Message
         btn
 
     /// The group editor over the desktop as it is now: what to arrange before saving a workspace.
@@ -345,7 +355,9 @@ type WorkspaceView() as this =
         for control in [ heading (tr Strings.Workspaces.groupsNow) 0 []
                          line [this.editGroupsButton] this.nowNote
                          heading (tr Strings.Workspaces.savedWorkspaces) (Dpi.scale 24) [this.helpButton]
-                         line [this.newButton;this.restoreButton] this.savedNote ] do
+                         line [this.newButton;this.restoreButton] this.savedNote
+                         this.lifecycleButtons
+                         this.membershipButtons ] do
             SettingsUi.add block control
         // The list stands a little under the saved part's buttons.
         block.Padding <- Padding(0,0,0,Dpi.scale 8)
@@ -375,6 +387,85 @@ type WorkspaceView() as this =
                 pending <- true
                 btn.BeginInvoke(Action settle) |> ignore
         btn
+
+    member private this.lifecycleButtons : Control = Cell.cacheProp this <| fun () ->
+        let row = new FlowLayoutPanel(AutoSize=true,WrapContents=true,Margin=Padding.Empty)
+        for operation,caption in ["open",Strings.Workspaces.openComplete;"close",Strings.Workspaces.closeWorkspace;
+                                  "restart",Strings.Workspaces.restartWorkspace;"merge",Strings.Workspaces.mergeWorkspace;
+                                  "shortcut",Strings.Workspaces.saveShortcut] do
+            let button = SettingsUi.button (tr caption)
+            button.Name <- "workspace-"+operation
+            let update() = button.Enabled <- not this.wm.isReadOnly && (this.wm.selected :? Workspace)
+            update()
+            this.wm.selectedChanged.Add(fun _ -> if not button.IsDisposed then update())
+            button.Click.Add(fun _ ->
+                match this.wm.selected with
+                | :? Workspace as workspace ->
+                    try
+                        let target = workspace.workspaceId |> Option.map(fun (WorkspaceId id) -> id.ToString("D")) |> Option.defaultValue workspace.name
+                        if operation="shortcut" then
+                            let (WorkspaceId id) = workspace.workspaceId.Value
+                            use dialog = new SaveFileDialog(Filter="Windows shortcut (*.lnk)|*.lnk",DefaultExt="lnk",
+                                                            AddExtension=true,OverwritePrompt=true,DereferenceLinks=false,
+                                                            RestoreDirectory=true,Title=tr caption)
+                            if dialog.ShowDialog(row.FindForm())=DialogResult.OK then
+                                Win32.WorkspaceShortcut.Save(dialog.FileName,Application.ExecutablePath,IO.Path.GetDirectoryName(Services.settings.path),id)
+                        elif operation="merge" then this.wm.mergeNamed target; this.reload()
+                        else this.wm.runNamed(target,operation,fun result ->
+                            if not row.IsDisposed then
+                                use dialog = new WorkspaceRestoreDialog(result)
+                                dialog.ShowDialog(row.FindForm()) |> ignore)
+                    with error -> Alert.show AlertKind.Error workspace.name error.Message
+                | _ -> ())
+            row.Controls.Add button
+        row :> Control
+
+    member private this.membershipButtons : Control = Cell.cacheProp this <| fun () ->
+        let row = new FlowLayoutPanel(AutoSize=true,WrapContents=true,Margin=Padding.Empty)
+        let context() =
+            match this.wm.selected with
+            | :? Workspace as ws -> Some(ws,None,None)
+            | :? WorkspaceWindow as slot when slot.slotId.IsSome ->
+                let ws,group,_ = this.wm.slotContext slot.slotId.Value
+                Some(ws,Some group,Some slot)
+            | :? WorkspaceGroup as group ->
+                this.wm.workspaces.list |> List.tryFind(fun ws -> ws.groups.list |> List.exists(fun item -> obj.ReferenceEquals(item,group)))
+                |> Option.map(fun ws -> ws,Some group,None)
+            | _ -> None
+        for operation,caption in ["add",Strings.Workspaces.addWindows;"bind",Strings.Workspaces.bindWindow;"target",Strings.Workspaces.configureTarget] do
+            let button = SettingsUi.button(tr caption)
+            button.Name <- "workspace-"+operation
+            let update() = button.Enabled <- not this.wm.isReadOnly && (context() |> Option.exists(fun (_,_,slot) -> operation="add" || slot.IsSome))
+            update()
+            this.wm.selectedChanged.Add(fun _ -> if not button.IsDisposed then update())
+            button.Click.Add(fun _ ->
+                try
+                    context() |> Option.iter(fun (ws,group,slot) ->
+                        let (WorkspaceId id) = ws.workspaceId.Value
+                        let name = id.ToString("D")
+                        if operation="target" then
+                            WorkspaceDialogs.configure (button.FindForm()) slot.Value (fun (executable,title,target) ->
+                                this.wm.setLaunchTarget(slot.Value.slotId.Value,executable,title,target))
+                            this.reload()
+                        else
+                            let windows = Services.program.appWindows.list |> List.choose(fun hwnd ->
+                                if (WorkspaceRuntime.registry.Owner hwnd).IsSome || WorkspaceRuntime.unresolved hwnd then None
+                                else WorkspaceRuntime.stamp hwnd |> Option.map(fun observation ->
+                                    let window = OS().windowFromHwnd hwnd
+                                    sprintf "%s | %s" window.pid.exeName window.text,observation))
+                            WorkspaceDialogs.pick (button.FindForm()) (tr Strings.Workspaces.chooseWindows) windows
+                                (fun observed -> if WorkspaceRuntime.observe observed.hwnd=Some observed then Services.program.activateWindow observed.hwnd) None
+                            |> Option.iter(fun (_,chosen) ->
+                                if operation="add" then
+                                    this.wm.addSlotsNamed(name,group |> Option.bind(fun value -> value.groupId),chosen) |> ignore
+                                elif chosen.Length=1 then
+                                    this.wm.bindNamed(name,slot.Value.slotId.Value,chosen.Head.hwnd,expected=chosen.Head)
+                                    this.wm.restoreOwnedNamed name |> ignore
+                                else invalidOp "Select exactly one window for this slot"
+                                this.reload()))
+                with error -> Alert.show AlertKind.Warning (tr Strings.Workspaces.invalidSetting) error.Message)
+            row.Controls.Add button
+        row :> Control
 
     member private this.editSelected() =
         if not this.wm.isReadOnly && not (isNull this.wm.selected) then

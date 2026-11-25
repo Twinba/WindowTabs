@@ -2,11 +2,18 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 // No reference to the application or its dependencies: resolve only the packaged EXE.
 internal static class ReleaseSmoke
 {
+    [DllImport("kernel32.dll")]
+    private static extern uint SetErrorMode(uint mode);
+
+    private const uint SEM_FAILCRITICALERRORS = 0x0001;
+    private const uint SEM_NOGPFAULTERRORBOX = 0x0002;
+
     private sealed class FailingPaintControl : Control
     {
         protected override void OnPaint(PaintEventArgs e)
@@ -20,7 +27,22 @@ internal static class ReleaseSmoke
     {
         try
         {
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            // The negative paint probe must report through redirected stderr. Windows Error
+            // Reporting otherwise keeps the deliberately failing process alive behind a modal
+            // crash dialog, which is neither a product failure nor safe for unattended CI.
+            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+            var injectPaintFailure = Array.IndexOf(args, "--inject-paint-failure") >= 0;
+            if (injectPaintFailure)
+            {
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate(object sender, System.Threading.ThreadExceptionEventArgs error)
+                {
+                    Console.Error.WriteLine("RELEASE_SMOKE_EXPECTED_PAINT_FAILURE");
+                    Console.Error.WriteLine(error.Exception);
+                    Environment.Exit(1);
+                };
+            }
+            else Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             var assembly = Assembly.LoadFrom(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "WindowTabs.exe"));
             Console.WriteLine("Release smoke: assembly loaded");
             var version=(AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(assembly,typeof(AssemblyInformationalVersionAttribute));
@@ -71,7 +93,7 @@ internal static class ReleaseSmoke
                 // Negative probe: exercise the same native WM_PRINT paint path.
                 // An exception must fail this process, never open a dialog and
                 // continue to print PASS after the user dismisses it.
-                if (Array.IndexOf(args, "--inject-paint-failure") >= 0)
+                if (injectPaintFailure)
                     using (var broken = new FailingPaintControl())
                     using (var bitmap = new Bitmap(100, 30))
                     {

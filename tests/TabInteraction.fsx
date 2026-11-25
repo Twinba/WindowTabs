@@ -994,7 +994,8 @@ let main() =
                 let shrinking = watch (fun () -> strip.bounds.size.height<larger.height)
                 let partWay = List.last shrinking
                 check (partWay>collapsedHeight && strip.bounds.location.y=next.y+larger.height-partWay)
-                      "Collapsing jumped to the bar, or moved away from the window edge"
+                      (sprintf "Collapsing jumped to the bar, or moved away from the window edge: samples=%A collapsed=%d full=%d actualY=%d expectedY=%d"
+                         shrinking collapsedHeight larger.height strip.bounds.location.y (next.y+larger.height-partWay))
                 strip.isShrunk <- false
                 let back = watch (fun () -> strip.bounds.size.height=larger.height)
                 check (List.min back>=partWay && strip.bounds.size.height=larger.height) "Turning back part way restarted from the bar"

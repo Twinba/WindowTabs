@@ -1,15 +1,72 @@
+#nowarn "44"
 #r "System.Drawing"
 #r "System.Windows.Forms"
 #r "Debug/Win32.dll"
 #r "Debug/WindowTabs.exe"
 open System
 open System.IO
+open System.Runtime.InteropServices
 open System.Threading
 open System.Windows.Forms
 open Bemo
 open Bemo.Json
 
 let check condition message = if not condition then failwith message
+
+/// Visible pixels belong to actual monitor bounds, including their taskbars.
+/// VirtualScreen is only a bounding rectangle and can include empty desktop gaps.
+let intersectsMonitors (monitors:Drawing.Rectangle array) (bounds:Drawing.Rectangle) =
+    bounds.Width>0 && bounds.Height>0 &&
+    (monitors |> Array.exists(fun monitor -> monitor.Width>0 && monitor.Height>0 && monitor.IntersectsWith(bounds)))
+
+let intersectsDisplay bounds =
+    intersectsMonitors (Screen.AllScreens |> Array.map(fun screen -> screen.Bounds)) bounds
+
+let verifyParkingGeometry() =
+    let rect x y width height = Drawing.Rectangle(x,y,width,height)
+    let offset = [|rect -1920 3 1920 1080; rect 0 0 2560 1080|]
+    let separated = [|rect 0 0 800 600; rect 1000 200 800 600|]
+    let stacked = [|rect 0 -1080 1920 1080; rect 0 0 1920 1080|]
+    let cases =
+        ["recorded gap below the shorter monitor",offset,rect 1200 1080 160 28,false
+         "one pixel still visible above the bottom edge",offset,rect 1200 1079 160 28,true
+         "negative-coordinate monitor only",offset,rect -1800 103 160 28,true
+         "touching the left edge without overlap",offset,rect -2080 103 160 28,false
+         "outside every monitor",offset,rect 2600 1100 160 28,false
+         "horizontal gap within the bounding rectangle",separated,rect 850 250 100 28,false
+         "overlap only on the second monitor",separated,rect 1100 250 160 28,true
+         "bar spans the gap into a monitor",separated,rect 790 250 220 28,true
+         "below one monitor but visible on the one underneath",stacked,rect 800 0 160 28,true
+         "touching the bottom of the entire stack",stacked,rect 800 1080 160 28,false
+         "zero-width rectangle has no visible pixels",offset,rect 100 100 0 28,false
+         "zero-height rectangle has no visible pixels",offset,rect 100 100 160 0,false]
+    for name,monitors,bounds,expected in cases do
+        check (intersectsMonitors monitors bounds=expected) (sprintf "Parking geometry oracle: %s; bounds=%A monitors=%A" name bounds monitors)
+    let virtualBounds = Drawing.Rectangle.Union(offset.[0],offset.[1])
+    check (virtualBounds.IntersectsWith(rect 1200 1080 160 28)) "Recorded gap did not reproduce the old bounding-rectangle false positive"
+    printfn "PASS: %d exact parking geometry cases and the old-oracle counterexample." cases.Length
+
+/// Observe the fixture's own native messages without changing their handling.
+type PlacementFixtureForm() =
+    inherit Form(ShowInTaskbar=false)
+    member val TracePlacement = false with get,set
+    override this.WndProc(message:Message byref) =
+        let messageId = message.Msg
+        let trace = this.TracePlacement && List.contains message.Msg [0x02E0;0x0046;0x0047]
+        let details =
+            if not trace || message.LParam=IntPtr.Zero then ""
+            elif message.Msg=0x02E0 then
+                let rect = Marshal.PtrToStructure(message.LParam,typeof<RECT>) :?> RECT
+                sprintf "newDpi=%d suggested=%A" (message.WParam.ToInt64() &&& 0xffffL) rect
+            else
+                let position = Marshal.PtrToStructure(message.LParam,typeof<WINDOWPOS>) :?> WINDOWPOS
+                sprintf "position=%A size=%A flags=%d" position.Location position.Size position.flags
+        let log phase =
+            printfn "FIXTURE_NATIVE %s msg=0x%04X nativeDpi=%d managedDpi=%d bounds=%A %s"
+                phase messageId (Dpi.forWindow this.Handle) this.DeviceDpi this.Bounds details
+        if trace then log "before-base"
+        base.WndProc(&message)
+        if trace then log "after-base"
 /// Checks the state it saw rather than asking again, which can catch a later change.
 let pumpUntil description predicate =
     let clock = Diagnostics.Stopwatch.StartNew()
@@ -25,6 +82,8 @@ let pumpUntilShowing description (state:unit -> string) predicate =
     with _ -> failwithf "%s: %s" description (state())
 
 let main() =
+    verifyParkingGeometry()
+    check (Screen.AllScreens.Length>0) "Parking fixture has no monitor geometry"
     let press = POINT(100,100)
     check (BrowserTabDrag.moved press (POINT(450,200))) "A completed browser drag lost its displacement"
     check (not (BrowserTabDrag.moved press press)) "A browser click looked like a drag"
@@ -131,6 +190,14 @@ let main() =
                         |> Array.find(fun field -> field.FieldType=typeof<Cell<Map2<IntPtr,IDragDropTarget>>>)
             let targets = field.GetValue(Services.dragDrop) :?> Cell<Map2<IntPtr,IDragDropTarget>>
             targets.value.find hwnd
+        // Native font readiness is separate from the dispatch/settings deadline.
+        let fontClock = Diagnostics.Stopwatch.StartNew()
+        printfn "FONT_PRECONDITION_BEGIN main=%d" Threading.Thread.CurrentThread.ManagedThreadId
+        for style in [Drawing.FontStyle.Regular;Drawing.FontStyle.Italic;Drawing.FontStyle.Bold;Drawing.FontStyle.Bold ||| Drawing.FontStyle.Italic] do
+            use font = TabMetrics.font 0 style
+            check (font.Height>0) "Tab font precondition failed"
+            printfn "FONT_PRECONDITION_STYLE style=%A elapsedMs=%d" style fontClock.ElapsedMilliseconds
+        printfn "FONT_PRECONDITION_COMPLETE elapsedMs=%d" fontClock.ElapsedMilliseconds
         let source = desktopApi.createGroup(false) :?> GroupInfo
         let target = desktopApi.createGroup(false) :?> GroupInfo
         let combined = desktopApi.createGroup(true) :?> GroupInfo
@@ -138,7 +205,15 @@ let main() =
             let mutable result = None
             info.invokeGroup(fun () ->
                 result <- Some(try Choice1Of2(action info.group) with error -> Choice2Of2 error))
-            pumpUntil "Group dispatcher did not complete" (fun () -> result.IsSome)
+            let mutable nativeStack = "not sampled"
+            use sample = new System.Threading.Timer((fun _ ->
+                try
+                    info.workerThread.Suspend()
+                    try nativeStack <- string(Diagnostics.StackTrace(info.workerThread,true))
+                    finally info.workerThread.Resume()
+                with error -> nativeStack <- error.Message),null,4000,Threading.Timeout.Infinite)
+            try pumpUntil "Group dispatcher did not complete" (fun () -> result.IsSome)
+            with error -> failwithf "%s\nGROUP_STACK:\n%s" error.Message nativeStack
             match result.Value with Choice1Of2 value -> value | Choice2Of2 error -> raise error
         // The setting reaches every group at once and new ones start with it; a group's menu choice
         // holds until the setting changes again.
@@ -187,7 +262,7 @@ let main() =
         // Win+Right restores maximized followers to the snapped frame, not the
         // unsnapped restore rectangle kept in WINDOWPLACEMENT.
         use snapOwner = new Form(ShowInTaskbar=false)
-        use snapSource = new Form(ShowInTaskbar=false)
+        use snapSource = new PlacementFixtureForm()
         use snapFollower = new Form(ShowInTaskbar=false)
         let sourceWindow = OS().windowFromHwnd(snapSource.Handle)
         let followerWindow = OS().windowFromHwnd(snapFollower.Handle)
@@ -374,19 +449,49 @@ let main() =
                       "A follower with its own Peek owner changed activation"
             sourceWindow.setOwner(snapOwnerWindow)
             followerWindow.setOwner(snapOwnerWindow)
+            // These native placement checks use physical pixels. WinForms otherwise
+            // applies WM_DPICHANGED's suggested scaled frame after the native move.
+            // Keep DPI awareness, but model a window which keeps its physical frame;
+            // applications which choose to rescale themselves are not covered here.
+            use physicalFrame = snapSource.DpiChanged.Subscribe(fun e ->
+                printfn "FIXTURE_DPI keep-physical-frame old=%d new=%d suggested=%A" e.DeviceDpiOld e.DeviceDpiNew e.SuggestedRectangle
+                e.Cancel <- true)
             for screen in Screen.AllScreens do
+                let logAnchor phase =
+                    let wp = sourceWindow.placement
+                    printfn "LIFECYCLE_ANCHOR %s target=%s actual=%s dpi=%d bounds=%A zoomed=%b iconic=%b visible=%b needs=%b showCmd=%d normal=%A min=%A owner=%A"
+                        phase screen.DeviceName (Screen.FromHandle(snapSource.Handle).DeviceName) (Dpi.forWindow snapSource.Handle)
+                        sourceWindow.bounds sourceWindow.isMaximized sourceWindow.isMinimized sourceWindow.isVisible sourceWindow.needsMinimizeAnchor
+                        wp.showCmd wp.rcNormalPosition wp.ptMinPosition sourceWindow.parent.hwnd
+                logAnchor "before-show"
                 sourceWindow.showWindow(ShowWindowCommands.SW_SHOWNOACTIVATE)
+                logAnchor "after-show"
                 let frame = Rect(Pt(screen.WorkingArea.Left+100,screen.WorkingArea.Top+100),Sz(640,480))
-                sourceWindow.move(frame)
+                snapSource.TracePlacement <- true
+                try sourceWindow.move(frame)
+                finally snapSource.TracePlacement <- false
+                logAnchor "before-prepare"
+                check (sourceWindow.bounds=frame) "Minimize fixture did not establish the requested frame before prepare"
+                check (sourceWindow.isVisible && not sourceWindow.isMinimized && not sourceWindow.isMaximized) "Minimize fixture did not establish a visible normal window before prepare"
+                check (sourceWindow.placement.showCmd=ShowWindowCommands.SW_SHOWNORMAL) "Minimize fixture did not establish SW_SHOWNORMAL before prepare"
+                check (Screen.FromHandle(snapSource.Handle).DeviceName=screen.DeviceName) "Minimize fixture did not reach its target monitor before prepare"
+                check (snapSource.DeviceDpi=Dpi.forWindow snapSource.Handle) "Minimize fixture did not update its managed DPI to the native DPI"
+                check sourceWindow.needsMinimizeAnchor "Minimize fixture would skip prepare's active branch"
                 sourceWindow.prepareMinimizeAnchor(fun () -> true)
+                logAnchor "after-prepare"
                 check (sourceWindow.bounds=frame) "Preparing the minimize destination moved the window"
                 let anchor = sourceWindow.placement.ptMinPosition
                 let x = screen.Bounds.Left+(screen.Bounds.Width-SystemInformation.MinimizedWindowSize.Width)/2
                 check (anchor.x=x-(screen.WorkingArea.Left-screen.Bounds.Left)) (sprintf "Minimize destination is not centred: anchor=%A expectedX=%d frame=%A screen=%A owner=%A needs=%b" anchor x sourceWindow.bounds screen.Bounds sourceWindow.parent.hwnd sourceWindow.needsMinimizeAnchor)
                 sourceWindow.showWindow(ShowWindowCommands.SW_SHOWMINNOACTIVE)
+                logAnchor "after-minimize"
                 check (sourceWindow.bounds.x=x) "Windows minimized to a different horizontal position"
                 sourceWindow.parkIfMinimized()
-                check (not(SystemInformation.VirtualScreen.IntersectsWith(sourceWindow.bounds.Rectangle))) "A centred minimized title bar remains on screen"
+                logAnchor "after-park"
+                printfn "FIXTURE_PARK bounds=%A virtual=%A monitors=%A intersectsMonitors=%A"
+                    sourceWindow.bounds SystemInformation.VirtualScreen (Screen.AllScreens |> Array.map(fun s -> s.Bounds))
+                    (Screen.AllScreens |> Array.map(fun s -> s.DeviceName,s.Bounds.IntersectsWith(sourceWindow.bounds.Rectangle)))
+                check (not(intersectsDisplay sourceWindow.bounds.Rectangle)) "A centred minimized title bar remains on screen"
                 sourceWindow.showWindow(ShowWindowCommands.SW_SHOWNOACTIVATE)
                 check (sourceWindow.bounds=frame) "Restoring from the centred destination changed the window frame"
             // A maximized window can move to another monitor while its normal restore
@@ -402,7 +507,7 @@ let main() =
                 sourceWindow.showWindow(ShowWindowCommands.SW_SHOWMINNOACTIVE)
                 check (sourceWindow.bounds.x=x) "A maximized window did not minimize to its current monitor's centre"
                 sourceWindow.parkIfMinimized()
-                check (sourceWindow.bounds.x=x && not(SystemInformation.VirtualScreen.IntersectsWith(sourceWindow.bounds.Rectangle))) "Parking a maximized window moved its restore origin away from the current monitor's centre"
+                check (sourceWindow.bounds.x=x && not(intersectsDisplay sourceWindow.bounds.Rectangle)) "Parking a maximized window moved its restore origin away from the current monitor's centre"
                 sourceWindow.showWindow(ShowWindowCommands.SW_SHOWNOACTIVATE)
                 check (sourceWindow.isMaximized && Screen.FromHandle(snapSource.Handle).DeviceName=screen.DeviceName) "Restoring a maximized window selected its old monitor or lost maximization"
             sourceWindow.showWindow(ShowWindowCommands.SW_SHOWNORMAL)
@@ -893,10 +998,36 @@ let main() =
                 (newGroup :> IGroup).removeWindow b
                 check (not((newGroup :> IGroup).windows.contains((=)b))) "Cancelling a staged transfer retained optimistic membership"
                 releaseSource.Set() |> ignore
-                pumpUntil "A cancelled transfer was attached after source cleanup" (fun () ->
-                    nativeOrder oldGroup=[c] && nativeOrder newGroup=[d;e;a] && owner b=IntPtr.Zero)
+                pumpUntilShowing "A cancelled transfer was attached after source cleanup"
+                    (fun () ->
+                        sprintf "source=%A target=%A owner=%A expectedOwner=0 claimed=%A canJoin=%b"
+                            (nativeOrder oldGroup) (nativeOrder newGroup) (owner b) (WorkspaceRuntime.registry.Owner b)
+                            (WorkspaceRuntime.registry.CanJoin(newGroup.group.groupToken,b,(newGroup :> IGroup).windows.list)))
+                    (fun () -> nativeOrder oldGroup=[c] && nativeOrder newGroup=[d;e;a] && owner b=IntPtr.Zero)
                 (oldGroup :> IGroup).addWindow(b,false)
                 pumpUntil "Cancelled transfer could not be grouped again" (fun () -> nativeOrder oldGroup=[c;b] && TaskbarProxies.ownsWindow b)
+                // Ownership can change while source cleanup is queued. Reject before detaching,
+                // not just after the target finds it cannot add the window.
+                let reference = {workspace=WorkspaceId(Guid.NewGuid());slot=SlotId(Guid.NewGuid())}
+                let protectedGroup = GroupId(Guid.NewGuid())
+                let blocked = ref None
+                let protectedOwner = owner b
+                releaseSource.Reset() |> ignore
+                sourceHeld <- false
+                oldGroup.invokeGroup(fun () -> sourceHeld <- true;releaseSource.WaitOne() |> ignore)
+                pumpUntil "Source dispatcher was not held for ownership change" (fun () -> sourceHeld)
+                try
+                    WorkspaceRuntime.registry.Synchronize [reference,protectedGroup]
+                    newGroup.addAfterDetaching(oldGroup,b,afterAdd=(fun added -> blocked.Value <- Some added))
+                    let observation = WorkspaceRuntime.stamp(b).Value
+                    check (WorkspaceRuntime.registry.Claim(reference,protectedGroup,observation)) "Queued-transfer fixture did not claim its source window"
+                    releaseSource.Set() |> ignore
+                    pumpUntil "Ownership-conflicting transfer did not report rejection" (fun () -> blocked.Value.IsSome)
+                    check (blocked.Value=Some false && nativeOrder oldGroup=[c;b] && nativeOrder newGroup=[d;e;a] && owner b=protectedOwner)
+                          "A queued transfer detached a newly protected window or reported success"
+                finally
+                    releaseSource.Set() |> ignore
+                    WorkspaceRuntime.registry.Synchronize []
                 let beforeTransfer = owner b
                 releaseSource.Reset() |> ignore
                 sourceHeld <- false
@@ -1192,11 +1323,13 @@ let main() =
             WinUserApi.ShowWindow(d, ShowWindowCommands.SW_SHOWMINNOACTIVE) |> ignore
             WinUserApi.SetWindowPos(d, IntPtr.Zero, 0, 0, 0, 0,
                 SetWindowPosFlags.SWP_NOSIZE ||| SetWindowPosFlags.SWP_NOZORDER ||| SetWindowPosFlags.SWP_NOACTIVATE) |> ignore
-            check (minimizedBar.isMinimized && SystemInformation.VirtualScreen.IntersectsWith(minimizedBar.bounds.Rectangle)) "The test could not put a minimized window's title bar on screen"
+            check (minimizedBar.isMinimized && intersectsDisplay minimizedBar.bounds.Rectangle) "The test could not put a minimized window's title bar on screen"
+            let parkingScreen = Screen.FromHandle(d)
             minimizedBar.parkIfMinimized()
-            check (minimizedBar.isMinimized && not (SystemInformation.VirtualScreen.IntersectsWith(minimizedBar.bounds.Rectangle))) (sprintf "A minimized window of a combined group shows above the taskbar: %A" minimizedBar.bounds)
-            // Outside the display, so an owned window leaves no miniature title bar behind.
-            check (minimizedBar.bounds.y >= SystemInformation.VirtualScreen.Bottom) (sprintf "A minimized window of a combined group was parked away from where it minimizes to: %A" minimizedBar.bounds)
+            check (minimizedBar.isMinimized && not (intersectsDisplay minimizedBar.bounds.Rectangle)) (sprintf "A minimized window of a combined group shows above the taskbar: %A" minimizedBar.bounds)
+            // Exit below its source monitor, including when other monitors extend farther down.
+            // The no-intersection check above still rejects overlap with any monitor underneath.
+            check (minimizedBar.bounds.y >= parkingScreen.Bounds.Bottom) (sprintf "A minimized window of a combined group was parked away from where it minimizes to: %A" minimizedBar.bounds)
             // A minimized tab's thumbnail is its app's icon at a third of the window's shorter side:
             // drawn at 32 pixels in a window-sized image, it shrank to a dot in the taskbar.
             do
@@ -1303,6 +1436,12 @@ let main() =
             model.create()
             pumpUntil "Workspace save did not collect group layouts" (fun () -> model.workspaces.length=1)
             let saved = model.workspaces.head
+            check (WorkspaceRuntime.registry.Snapshot(saved.workspaceId.Value).Length=2) "Named capture did not claim its exact windows"
+            // Exercise the legacy layout path as after a process restart, without active claims.
+            // Active named ownership and its protected restore path have their own runtime suite.
+            for claim in WorkspaceRuntime.registry.Snapshot(saved.workspaceId.Value) do WorkspaceWindowStamp.clear claim.window.hwnd
+            for claim in WorkspaceRuntime.registry.Snapshot(saved.workspaceId.Value) do WorkspaceWindowStamp.clear claim.window.hwnd
+            WorkspaceRuntime.registry.Synchronize []
             check (saved.groups.list |> List.map(fun group -> group.cast<WorkspaceGroup>().tabLayout) |> Set.ofList = Set.ofList [Some leftLayout;Some rightLayout])
                   "Workspace snapshot lost different groups' layouts"
             api.setValue("tabPosition",box "Horizontal")

@@ -15,6 +15,8 @@ type CommandLineRequest =
     /// A command by its id and, for one that leaves a choice, the option to take by name.
     | RunCommand of id:string * choice:string option
     | RestoreWorkspace of name:string
+    | OperateWorkspace of operation:string * name:string
+    | OpenWorkspaceId of Guid
     /// Starts the programs and puts the windows they open into one group.
     | StartGroup of paths:string list
     | ListCommands
@@ -26,16 +28,22 @@ module CommandLine =
         match List.ofArray argv with
         | [] -> Start
         | ["--restart"] -> Restart
+        | ["--workspace-open-id";value] ->
+            match Guid.TryParseExact(value,"D") with
+            | true,id when id<>Guid.Empty -> OpenWorkspaceId id
+            | _ -> Invalid(String.Join(" ",argv))
+        | ("--workspace-open" | "--workspace-close" | "--workspace-restart" | "--workspace-merge" as option)::name when not name.IsEmpty ->
+            OperateWorkspace(option.Substring("--workspace-".Length),String.Join(" ",name))
         | ("--command" | "-c")::id::rest -> RunCommand(id,(if rest.IsEmpty then None else Some(String.Join(" ",rest))))
         | ("--workspace" | "-w")::name when not name.IsEmpty -> RestoreWorkspace(String.Join(" ",name))
         | ("--group" | "-g")::paths when not paths.IsEmpty -> StartGroup paths
         | ["--commands"] | ["--list"] -> ListCommands
         | ["--help"] | ["-h"] | ["/?"] -> Help
         | other -> Invalid(String.Join(" ",other))
-    let usage() = tr Strings.CommandLine.usage
+    let usage() = tr Strings.CommandLine.usage+Environment.NewLine+Environment.NewLine+tr Strings.Workspaces.operationHelp
     /// The options a command line may begin with, the long ones offered when one is mistyped.
-    let private options = ["--command";"-c";"--workspace";"-w";"--group";"-g";"--commands";"--list";"--help";"-h";"/?";"--restart"]
-    let private longOptions = ["--command";"--workspace";"--group";"--commands";"--help"]
+    let private options = ["--command";"-c";"--workspace";"-w";"--workspace-open";"--workspace-open-id";"--workspace-close";"--workspace-restart";"--workspace-merge";"--group";"-g";"--commands";"--list";"--help";"-h";"/?";"--restart"]
+    let private longOptions = options |> List.filter(fun value -> value.StartsWith("--"))
     let private distance (a:string) (b:string) =
         let row = Array.init (b.Length+1) id
         for i in 1..a.Length do

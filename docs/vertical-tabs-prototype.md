@@ -51,6 +51,8 @@ Maximized invisible frame margins do not move the trigger beyond the screen.
 It does not resize the application to reserve space. Existing
 auto-hide modes apply; the column reveals horizontally from its attached edge over 150 ms and collapses
 to a 4-pixel edge. Reversing the animation continues from its current width.
+The transition clock starts after the initial synchronous frame is rendered, so a slow first
+paint cannot consume the animation and jump directly between the full strip and the edge.
 Windows' animation setting is respected. Moving into the expanding column keeps it
 open until the pointer leaves the full target bounds plus a 16-logical-pixel
 tolerance beyond the outer side edge (including adjacent monitor boundaries).

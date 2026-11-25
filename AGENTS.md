@@ -3,9 +3,25 @@
 WindowTabs adds browser-style tabs to desktop windows. It is an F# WinForms app on
 .NET Framework 4.8, with a small C# interop project (`Win32/`). Windows only.
 
+## Delivery priorities
+
+- Complete requested functionality in cohesive implementation, verification and review cycles.
+  Do not split work into micro-phases unless a concrete risk or an actual operational error
+  requires it. Routine technical choices do not require another user confirmation.
+- Keep research targeted to implementation decisions and update documentation alongside code.
+  Avoid standalone recap tasks, redundant checks and activities that do not advance integration.
+- Apply the parent delivery rules to each integration: preserve the full feature scope,
+  have a task-specific independent reviewer run the relevant authorized final tests and
+  review the diff, and report verified results and remaining blockers. Provide a complete
+  first-person next prompt at handoff whenever work remains. Preserve the user's restrictions
+  on running applications and local or remote repository operations.
+- Carry authorized corrections through verification and review directly, without requiring
+  the user to resubmit corrective prompts. Ask only for genuinely new authorization.
+
 ## Build and test
 
-- After each code change, build and restart WindowTabs so the user can try the updated app.
+- Build and verify at the integrated outcome boundary. Restart WindowTabs only when the
+  current task permits running the application.
 
 ```powershell
 dotnet build WindowTabs.sln                 # Debug: WtProgram\bin\Debug\WindowTabs.exe

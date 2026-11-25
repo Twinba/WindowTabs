@@ -59,6 +59,7 @@ type JToken() =
     static member internal Required(token:JToken) =
         if isNull token then raise(ArgumentNullException("value")) else token
     static member Parse(json:string) : JToken = JsonParser(json).ReadRoot()
+    static member ParseStrict(json:string) : JToken = JsonParser(json,true).ReadRoot()
 
     static member internal Adopt(owner:JToken, token:JToken) =
         let token = if isNull token.Parent && not (obj.ReferenceEquals(token,owner)) then token else token.DeepClone()
@@ -231,6 +232,10 @@ and [<AllowNullLiteral>] JObject() =
         match JsonParser(json).ReadRoot() with
         | :? JObject as root -> root
         | _ -> raise(JsonReaderException("The JSON text is not an object.",1,0))
+    static member ParseStrict(json:string) : JObject =
+        match JsonParser(json,true).ReadRoot() with
+        | :? JObject as root -> root
+        | _ -> raise(JsonReaderException("The JSON text is not an object.",1,0))
     member internal this.Insert(position:int, property:JProperty) =
         if index.ContainsKey(property.Name) then
             invalidArg "content" (sprintf "Can not add property %s to JObject. Property with the same name already exists on object." property.Name)
@@ -366,7 +371,7 @@ and [<AllowNullLiteral>] JArray() =
 
 /// Reads what Json.NET accepted in a settings file a person may have edited: comments, single
 /// quotes, unquoted names and trailing commas. Later duplicate names replace earlier values.
-and internal JsonParser(text:string) =
+and internal JsonParser(text:string, ?rejectDuplicates:bool) =
     static let maxDepth = 64
     let mutable pos = 0
     let fail (message:string) : 'a =
@@ -488,6 +493,7 @@ and internal JsonParser(text:string) =
                 let value = readValue depth
                 match result.Property(name) with
                 | null -> result.Add(JProperty(name,value))
+                | _ when defaultArg rejectDuplicates false -> fail ("Duplicate JSON property: "+name)
                 | existing -> existing.Value <- value
                 skip()
                 match next() with

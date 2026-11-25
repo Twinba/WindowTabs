@@ -45,11 +45,12 @@ type GroupChoicesShown = {
 type GroupInfo(enableSuperBar, settings:ISettings, desktopDispatcher:IDispatcher, ?taskbarPlugin:unit -> IPlugin) as this =
     let Cell = CellScope(true, true)
     let windowsCell = Cell.create(List2())
+    let mutable workspaceJoinSnapshot : IntPtr list = []
     let stagedAdds = Collections.Generic.Dictionary<IntPtr,obj>()
     let mutable _isExited = 0
     let shownChoicesChangedEvent = Event<unit>()
     let initialAppearance = ThemeService.currentAppearance()
-    let (_group, invoker) = ThreadHelper.startOnThreadAndWait <| fun() ->
+    let (_group, invoker, staThread) = ThreadHelper.startOnThreadAndWait <| fun() ->
         let plugins = List2<_>([
             Some(MouseScrollPlugin().cast<IPlugin>())
             Some(NumericTabHotKeyPlugin().cast<IPlugin>())
@@ -62,9 +63,11 @@ type GroupInfo(enableSuperBar, settings:ISettings, desktopDispatcher:IDispatcher
         _group.exited.Add <| fun _ ->
             System.Threading.Volatile.Write(&_isExited,1)
             Application.ExitThread()
-        (_group, InvokerService.invoker)
+        (_group, InvokerService.invoker, System.Threading.Thread.CurrentThread)
 
     do
+        // Source STAs cannot read this main-thread Cell while checking a queued transfer.
+        Cell.listen(fun () -> System.Threading.Volatile.Write(&workspaceJoinSnapshot,windowsCell.value.list))
         _group.added.Add <| fun hwnd ->
             desktopDispatcher.Post <| fun() ->
                 windowsCell.map <| fun l -> l.where((<>) hwnd).append hwnd
@@ -78,6 +81,8 @@ type GroupInfo(enableSuperBar, settings:ISettings, desktopDispatcher:IDispatcher
                 windowsCell.map <| fun l -> l.where((<>) hwnd)
 
     member this.invokeGroup = invoker.asyncInvoke
+    /// Diagnostic identity of this group's STA; it never points to an application's UI thread.
+    member _.workerThread = staThread
     /// The group's choices as last read, for the palette to show beside its commands. Main thread only.
     member val shownChoices : GroupChoicesShown option = None with get,set
     member _.shownChoicesChanged = shownChoicesChangedEvent.Publish
@@ -143,6 +148,7 @@ type GroupInfo(enableSuperBar, settings:ISettings, desktopDispatcher:IDispatcher
     member this.hwnd = this.group.hwnd
     member private this.windows = windowsCell.value
     member private this.addWindow(hwnd, withDelay) =  
+        if not(WorkspaceRuntime.canJoin(this.group.groupToken,hwnd,windowsCell.value.list)) then invalidOp "Workspace membership conflict"
         //add it to collection up front, can't wait for async notification of add through added event
         // A duplicate request produces no added event on the group thread, so it
         // must not introduce a duplicate in the optimistic desktop snapshot either.
@@ -151,7 +157,10 @@ type GroupInfo(enableSuperBar, settings:ISettings, desktopDispatcher:IDispatcher
         // Still queue the operation: a preceding asynchronous remove may not
         // have updated this snapshot yet, and remove-then-add must reattach it.
         VirtualDesktop.groupingDesktopId hwnd |> ignore
-        this.invokeGroup <| fun() -> StartupTrace.measure "group.add" (fun () -> this.group.addWindow(hwnd, withDelay))
+        this.invokeGroup <| fun() -> StartupTrace.measure "group.add" (fun () ->
+            this.group.addWindow(hwnd, withDelay)
+            if not(this.group.windows.contains hwnd) then
+                desktopDispatcher.Post(fun () -> windowsCell.map(fun windows -> windows.where((<>)hwnd))))
     member private this.removeWindow hwnd =
         if stagedAdds.Remove hwnd then
             windowsCell.map(fun windows -> windows.where((<>)hwnd))
@@ -160,29 +169,43 @@ type GroupInfo(enableSuperBar, settings:ISettings, desktopDispatcher:IDispatcher
     /// `afterAdd` runs on the group's thread once the window is a member, or with false once
     /// it is known it will not be: gone meanwhile, or taken back.
     member this.addAfterDetaching(source:GroupInfo, hwnd:IntPtr, ?afterAdd:bool -> unit) =
-        if not(windowsCell.value.contains((=)hwnd)) then windowsCell.map(fun windows -> windows.append hwnd)
-        let token = obj()
-        stagedAdds.[hwnd] <- token
-        let mutable queued = false
-        let mutable subscription : IDisposable option = None
-        let attach() =
-            if not queued then
-                queued <- true
-                subscription |> Option.iter(fun value -> value.Dispose())
-                match stagedAdds.TryGetValue hwnd with
-                | true,current when obj.ReferenceEquals(current,token) ->
-                    stagedAdds.Remove hwnd |> ignore
-                    this.invokeGroup(fun () ->
-                        let added = not this.isExited && WinUserApi.IsWindow hwnd
-                        if added then this.group.addWindow(hwnd,false)
-                        else desktopDispatcher.Post(fun () -> windowsCell.map(fun windows -> windows.where((<>)hwnd)))
-                        afterAdd |> Option.iter(fun action -> action added))
-                | _ -> afterAdd |> Option.iter(fun action -> this.invokeGroup(fun () -> action false))
-        subscription <- Some(source.exited.Subscribe(fun () -> desktopDispatcher.Post attach))
-        if source.isExited then attach()
-        else source.invokeGroup(fun () ->
-            if not source.isExited then source.group.removeWindow hwnd
-            desktopDispatcher.Post attach)
+        if not(WorkspaceRuntime.canJoin(this.group.groupToken,hwnd,windowsCell.value.list)) then
+            afterAdd |> Option.iter(fun action -> this.invokeGroup(fun () -> action false))
+        else
+            if not(windowsCell.value.contains((=)hwnd)) then windowsCell.map(fun windows -> windows.append hwnd)
+            let token = obj()
+            stagedAdds.[hwnd] <- token
+            let mutable queued = false
+            let mutable subscription : IDisposable option = None
+            let attach() =
+                if not queued then
+                    queued <- true
+                    subscription |> Option.iter(fun value -> value.Dispose())
+                    match stagedAdds.TryGetValue hwnd with
+                    | true,current when obj.ReferenceEquals(current,token) ->
+                        stagedAdds.Remove hwnd |> ignore
+                        this.invokeGroup(fun () ->
+                            if not this.isExited && WinUserApi.IsWindow hwnd then this.group.addWindow(hwnd,false)
+                            let added = not this.isExited && this.group.windows.contains hwnd
+                            if not added then desktopDispatcher.Post(fun () -> windowsCell.map(fun windows -> windows.where((<>)hwnd)))
+                            afterAdd |> Option.iter(fun action -> action added))
+                    | _ -> afterAdd |> Option.iter(fun action -> this.invokeGroup(fun () -> action false))
+            subscription <- Some(source.exited.Subscribe(fun () -> desktopDispatcher.Post attach))
+            if source.isExited then attach()
+            else source.invokeGroup(fun () ->
+                if WorkspaceRuntime.canJoin(this.group.groupToken,hwnd,System.Threading.Volatile.Read(&workspaceJoinSnapshot) |> List.filter((<>)hwnd)) then
+                    if not source.isExited then source.group.removeWindow hwnd
+                    desktopDispatcher.Post attach
+                else desktopDispatcher.Post(fun () ->
+                    if not queued then
+                        queued <- true
+                        subscription |> Option.iter(fun value -> value.Dispose())
+                        match stagedAdds.TryGetValue hwnd with
+                        | true,current when obj.ReferenceEquals(current,token) ->
+                            stagedAdds.Remove hwnd |> ignore
+                            windowsCell.map(fun windows -> windows.where((<>)hwnd))
+                        | _ -> ()
+                        afterAdd |> Option.iter(fun action -> this.invokeGroup(fun () -> action false))))
     member private this.destroy() = this.invokeGroup <| fun() -> this.group.destroy()
     member private x.switchWindow(next, force) = this.invokeGroup <| fun() -> this.group.switchWindow(next, force)
 

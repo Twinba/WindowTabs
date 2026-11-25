@@ -13,6 +13,8 @@ type SettingsFileStore(path:string, delay:int, reportError:exn -> unit, ?legacyP
     let mutable pending : string option = None
     let mutable reported = false
     let mutable failures = 0
+    let written = Event<string>()
+    let writeFailed = Event<string>()
     /// Antivirus or indexing can briefly hold the file, so File.Replace cannot remove it.
     /// Retry such failures before warning; a persistent one waits for the next edit or exit.
     let retries = 3
@@ -44,8 +46,10 @@ type SettingsFileStore(path:string, delay:int, reportError:exn -> unit, ?legacyP
                 pending <- None
                 reported <- false
                 failures <- 0
+                try written.Trigger text with error -> Diagnostics.Trace.TraceWarning("Save acknowledgement failed: {0}",error.Message)
                 true
             with ex ->
+                writeFailed.Trigger ex.Message
                 failures <- failures+1
                 if transient ex && failures<retries then
                     timer.Interval <- retryDelay
@@ -56,6 +60,16 @@ type SettingsFileStore(path:string, delay:int, reportError:exn -> unit, ?legacyP
                 false
     do timer.Tick.Add(fun _ -> flush() |> ignore)
     member _.Path = path
+    member _.Written = written.Publish
+    member _.WriteFailed = writeFailed.Publish
+    /// Unlike .bak this original survives later coalesced settings writes.
+    member _.BackupWorkspace(text:string) =
+        let backup = path+".pre-workspace-v4-"+Guid.NewGuid().ToString("N")+".json"
+        Directory.CreateDirectory(Path.GetDirectoryName(path)) |> ignore
+        use stream = new FileStream(backup,FileMode.CreateNew,FileAccess.Write,FileShare.None)
+        let bytes = UTF8Encoding(false).GetBytes text
+        stream.Write(bytes,0,bytes.Length)
+        stream.Flush(true)
     member _.HasPending = pending.IsSome
     member _.Read() =
         match pending with

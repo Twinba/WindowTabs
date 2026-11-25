@@ -16,6 +16,8 @@ namespace Bemo
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
         private const int DWMWA_CLOAKED = 14;
+        private const int DWM_CLOAKED_APP = 1;
+        private const int DWM_CLOAKED_SHELL = 2;
 
         [ComImport, Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IVirtualDesktopManager
@@ -159,7 +161,7 @@ namespace Bemo
             try
             {
                 int cloaked;
-                return DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && (cloaked & 2) != 0;
+                return DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && (cloaked & DWM_CLOAKED_SHELL) != 0;
             }
             catch (DllNotFoundException) { return false; }
         }
@@ -181,7 +183,21 @@ namespace Bemo
         /// </summary>
         public static bool IsHiddenOnCurrentDesktop(IntPtr hwnd)
         {
-            if (!IsCloaked(hwnd) && !IsEmptyAppFrame(hwnd)) return false;
+            int cloaked;
+            bool hasCloakReason = false;
+            try
+            {
+                hasCloakReason = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0;
+            }
+            catch (DllNotFoundException) { cloaked = 0; }
+            if ((!hasCloakReason || cloaked == 0) && !IsEmptyAppFrame(hwnd)) return false;
+            // App cloaking means the application itself hid the window. Only shell cloaking can
+            // mean another virtual desktop, so it still needs the shell query below.
+            if ((cloaked & DWM_CLOAKED_APP) != 0 && (cloaked & DWM_CLOAKED_SHELL) == 0)
+            {
+                lastAnswer[hwnd] = true;
+                return true;
+            }
             try
             {
                 int onCurrent;

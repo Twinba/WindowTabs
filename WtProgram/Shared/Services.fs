@@ -49,6 +49,11 @@ type ServiceProvider() =
 
 /// Typed service boundaries: each member is marshalled to the owning thread explicitly.
 type DispatchedSettings(inner:ISettings, dispatcher:IDispatcher, ?published:Collections.Concurrent.ConcurrentDictionary<string,obj>) =
+    interface IWorkspaceCatalogSettings with
+        member _.workspaceCatalog = dispatcher.Send(fun () ->
+            match inner with :? IWorkspaceCatalogSettings as settings -> settings.workspaceCatalog | _ -> None)
+        member _.flushWorkspace() = dispatcher.Send(fun () ->
+            match inner with :? IWorkspaceCatalogSettings as settings -> settings.flushWorkspace() | _ -> true)
     interface ISettings with
         member _.appearance = dispatcher.Send(fun () -> inner.appearance)
         member _.updateAppearance change = dispatcher.Send(fun () -> inner.updateAppearance change)

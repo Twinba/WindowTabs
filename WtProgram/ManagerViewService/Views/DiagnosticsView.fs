@@ -27,9 +27,12 @@ module SettingsFile =
         use dialog = new SaveFileDialog(FileName="WindowTabsSettings.json",Filter="JSON (*.json)|*.json",
                                         AddExtension=true,DefaultExt="json",OverwritePrompt=true)
         if dialog.ShowDialog(owner)=DialogResult.OK then
-            // The in-memory root, including edits still waiting to be written.
-            File.WriteAllText(dialog.FileName,Services.settings.root.ToString(),UTF8Encoding(false))
-            Notice.show (tr Strings.General.settingsFile) (tr Strings.General.exported)
+            let flushed =
+                match Services.settings with :? IWorkspaceCatalogSettings as settings -> settings.flushWorkspace() | _ -> true
+            if flushed then
+                File.WriteAllText(dialog.FileName,Services.settings.root.ToString(),UTF8Encoding(false))
+                Notice.show (tr Strings.General.settingsFile) (tr Strings.General.exported)
+            else Notice.error (tr Strings.General.settingsFile) (tr Strings.Messages.settingsSaveFailed)
 
     /// Replaces every setting, keeping a copy of the current ones beside the settings file, then
     /// restarts so hotkeys, workspaces, rules and open groups all reload.
@@ -51,7 +54,7 @@ module SettingsFile =
         if dialog.ShowDialog(owner)=DialogResult.OK then
             let imported =
                 try
-                    match JToken.Parse(File.ReadAllText(dialog.FileName)) with
+                    match WorkspaceDocument.validateImport(File.ReadAllText(dialog.FileName)) :> JToken with
                     | :? JObject as root when knownKeys |> List.exists(fun key -> not (isNull root.[key])) -> Some root
                     | _ -> None
                 with _ -> None

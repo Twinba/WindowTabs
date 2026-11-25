@@ -737,22 +737,9 @@ and Pid(pid:int) =
         WinBaseApi.CloseHandle(hProcess) |> ignore
         result
 
-    member private this.processKernelPath = 
-        let hProcess = WinBaseApi.OpenProcess(ProcessAccessRights.PROCESS_QUERY_INFORMATION, false, this.pid)
-        let size = 1024
-        let sb = StringBuilder(size)
-        Psapi.GetProcessImageFileName(hProcess, sb, size) |> ignore
-        let processPath = sb.ToString()
-        WinBaseApi.CloseHandle(hProcess) |> ignore
-        processPath
+    member this.processImage = Cell.cacheProp this <| fun() -> ProcessImagePath.Read this.pid
 
-    member this.processPath = Cell.cacheProp this <| fun() ->
-        let path = os.dosDevices.tryPick <| fun (device, drive) ->
-            if this.processKernelPath.StartsWith(device) then
-                Some(this.processKernelPath.Replace(device, drive.ToString() + ":"))
-            else
-                None
-        path.def(this.processKernelPath)
+    member this.processPath = this.processImage.Image |> Option.ofObj |> Option.defaultValue ""
 
     member this.exeName = Path.GetFileName(this.processPath).ToLower()
 
@@ -765,7 +752,7 @@ and Pid(pid:int) =
     /// The program's own description (e.g. "Windows Explorer"), or its file name without ".exe".
     member this.appName = Cell.cacheProp this <| fun() ->
         let description =
-            try System.Diagnostics.FileVersionInfo.GetVersionInfo(this.processPath).FileDescription
+            try System.Diagnostics.FileVersionInfo.GetVersionInfo(this.processImage.LookupPath).FileDescription
             with _ -> null
         if String.IsNullOrWhiteSpace description then Path.GetFileNameWithoutExtension(this.processPath)
         else description.Trim()

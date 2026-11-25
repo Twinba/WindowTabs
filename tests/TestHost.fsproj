@@ -18,10 +18,16 @@
     <NoWarn>$(NoWarn);0040;0046;0058;0760;1183</NoWarn>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(TestName)' == 'WorkspaceCompanion'">
+    <DefineConstants>$(DefineConstants);COMPANION_CONTRACTS</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <!-- The script's #r lines reference the app build in Debug\. -->
     <Compile Include="TestInit.fsx" />
-    <Compile Include="$(TestName).fsx" />
+    <Compile Include="WorkspaceAcceptanceSupport.fs" Condition="'$(TestName)' == 'WorkspaceCompanion' Or '$(TestName)' == 'WorkspaceRuntime' Or '$(TestName)' == 'WorkspaceAcceptanceHost'" />
+    <Compile Include="WorkspaceRuntime.fsx" Condition="'$(TestName)' == 'WorkspaceCompanion'" />
+    <Compile Include="$(TestName).fsx" Condition="'$(TestName)' != 'WorkspaceCompanion'" />
     <Compile Include="TestEntry.fs" />
     <!-- #r lines are not build inputs: without these a script left unchanged keeps a build
          made against an older app, and fails with MissingMethodException at run time. -->
@@ -31,6 +37,8 @@
   <ItemGroup>
     <PackageReference Update="FSharp.Core" Version="10.1.401" />
     <Reference Include="System.Windows.Forms" />
+    <Reference Include="WindowTabs" Condition="'$(TestName)' == 'WorkspaceCompanion' Or '$(TestName)' == 'WorkspaceRuntime' Or '$(TestName)' == 'WorkspaceAcceptanceHost'"><HintPath>Debug/WindowTabs.exe</HintPath></Reference>
+    <Reference Include="Win32" Condition="'$(TestName)' == 'WorkspaceCompanion' Or '$(TestName)' == 'WorkspaceRuntime' Or '$(TestName)' == 'WorkspaceAcceptanceHost'"><HintPath>Debug/Win32.dll</HintPath></Reference>
   </ItemGroup>
 
 </Project>

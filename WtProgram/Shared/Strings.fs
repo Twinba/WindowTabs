@@ -1218,6 +1218,37 @@ module Strings =
         let scanFailed details = { en="Scan failed: " + details; zh="扫描失败：" + details; ja="スキャンに失敗しました: " + details; ar="فشل الفحص: " + details; ko="스캔 실패: " + details }
 
     module Workspaces =
+        let chooseGroups = { en="Choose groups to save"; zh="选择要保存的分组"; ja="保存するグループを選択"; ar="اختيار المجموعات للحفظ"; ko="저장할 그룹 선택" }
+        let chooseWindows = { en="Choose unassigned windows"; zh="选择未分配的窗口"; ja="未割り当てのウィンドウを選択"; ar="اختيار النوافذ غير المعينة"; ko="미지정 창 선택" }
+        let previewWindow = { en="Show selected window"; zh="显示所选窗口"; ja="選択したウィンドウを表示"; ar="عرض النافذة المحددة"; ko="선택한 창 표시" }
+        let addWindows = { en="Add windows"; zh="添加窗口"; ja="ウィンドウを追加"; ar="إضافة نوافذ"; ko="창 추가" }
+        let bindWindow = { en="Assign window to slot"; zh="将窗口分配到窗口位"; ja="スロットにウィンドウを割り当て"; ar="تعيين نافذة للخانة"; ko="슬롯에 창 지정" }
+        let notepadSession = { en="Notepad++ session"; zh="Notepad++ 会话"; ja="Notepad++ セッション"; ar="جلسة Notepad++"; ko="Notepad++ 세션" }
+        let configureTarget = { en="Configure opening"; zh="配置打开方式"; ja="開き方を設定"; ar="إعداد الفتح"; ko="열기 설정" }
+        let application = { en="Application"; zh="应用程序"; ja="アプリケーション"; ar="التطبيق"; ko="응용 프로그램" }
+        let executable = { en="Executable file"; zh="可执行文件"; ja="実行ファイル"; ar="الملف التنفيذي"; ko="실행 파일" }
+        let resource = { en="Project, file, URL or session ID"; zh="项目、文件、网址或会话 ID"; ja="プロジェクト、ファイル、URL、セッション ID"; ar="مشروع أو ملف أو رابط أو معرف جلسة"; ko="프로젝트, 파일, URL 또는 세션 ID" }
+        let profile = { en="Isolated profile folder"; zh="独立配置目录"; ja="独立したプロファイルフォルダー"; ar="مجلد ملف التعريف المنفصل"; ko="독립 프로필 폴더" }
+        let terminalProfile = { en="Terminal profile name"; zh="终端配置名称"; ja="ターミナルのプロファイル名"; ar="اسم ملف تعريف الطرفية"; ko="터미널 프로필 이름" }
+        let codexExecutable = { en="Codex CLI executable"; zh="Codex CLI 可执行文件"; ja="Codex CLI 実行ファイル"; ar="الملف التنفيذي لـ Codex CLI"; ko="Codex CLI 실행 파일" }
+        let codexThreadHint = { en="Uses the official Codex thread deep link. Automatic opening stays blocked while another Codex window could be reused."
+                                zh="使用官方 Codex 对话深层链接。如果可能复用另一个 Codex 窗口，自动打开仍会被阻止。"
+                                ja="公式の Codex スレッド用ディープリンクを使用します。別の Codex ウィンドウが再利用される可能性がある間は自動で開きません。"
+                                ar="يستخدم الرابط العميق الرسمي لمحادثة Codex. يظل الفتح التلقائي محظورًا عندما يمكن إعادة استخدام نافذة Codex أخرى."
+                                ko="공식 Codex 스레드 딥 링크를 사용합니다. 다른 Codex 창이 재사용될 수 있으면 자동 열기는 계속 차단됩니다." }
+        let startFolder = { en="Starting folder"; zh="起始目录"; ja="開始フォルダー"; ar="مجلد البدء"; ko="시작 폴더" }
+        let manualTarget = { en="This target opens the requested context, then needs an explicit window assignment. Automatic restart is blocked until a verified window adapter is available."; zh="此目标打开指定内容后需要手动分配窗口。在提供可靠窗口适配器前无法自动重启。"; ja="対象を開いた後、明示的なウィンドウ割り当てが必要です。検証済みのアダプターが利用可能になるまで自動再起動はできません。"; ar="يفتح هذا الهدف السياق المطلوب ثم يحتاج تعيين النافذة صراحة. تُمنع إعادة التشغيل التلقائية حتى يتوفر محول نافذة موثوق."; ko="요청한 환경을 연 후 창을 명시적으로 지정해야 합니다. 검증된 창 어댑터가 없으면 자동 다시 시작은 차단됩니다." }
+        let saveShortcut = { en="Save workspace shortcut"; zh="保存工作区快捷方式"; ja="ワークスペースのショートカットを保存"; ar="حفظ اختصار مساحة العمل"; ko="작업 공간 바로 가기 저장" }
+        let openComplete = { en="Open complete workspace"; zh="打开完整工作区"; ja="ワークスペース全体を開く"; ar="فتح مساحة العمل كاملة"; ko="전체 작업 공간 열기" }
+        let closeWorkspace = { en="Close workspace"; zh="关闭工作区"; ja="ワークスペースを閉じる"; ar="إغلاق مساحة العمل"; ko="작업 공간 닫기" }
+        let restartWorkspace = { en="Restart workspace"; zh="重新启动工作区"; ja="ワークスペースを再起動"; ar="إعادة تشغيل مساحة العمل"; ko="작업 공간 다시 시작" }
+        let mergeWorkspace = { en="Update open slots"; zh="更新打开的窗口位"; ja="開いているスロットを更新"; ar="تحديث النوافذ المفتوحة"; ko="열린 슬롯 업데이트" }
+        let operationHelp = { en="--workspace-open <name>: open all slots; --workspace-close <name>: request normal closure; --workspace-restart <name>: close then reopen; --workspace-merge <name>: update open slots, retain closed slots."
+                              zh="--workspace-open <名称>：打开所有窗口；--workspace-close <名称>：正常关闭；--workspace-restart <名称>：关闭后重新打开；--workspace-merge <名称>：更新打开的窗口并保留关闭的窗口。"
+                              ja="--workspace-open <名前>: 全スロットを開く。--workspace-close <名前>: 通常の終了。--workspace-restart <名前>: 終了後再開。--workspace-merge <名前>: 閉じたスロットを保持して更新。"
+                              ar="--workspace-open <اسم>: فتح الكل؛ --workspace-close <اسم>: إغلاق عادي؛ --workspace-restart <اسم>: إغلاق ثم فتح؛ --workspace-merge <اسم>: تحديث مع الاحتفاظ بالنوافذ المغلقة."
+                              ko="--workspace-open <이름>: 전체 열기; --workspace-close <이름>: 정상 닫기; --workspace-restart <이름>: 닫은 후 다시 열기; --workspace-merge <이름>: 닫힌 슬롯을 유지하며 업데이트." }
+        let launchTarget = { en="Launch target (JSON)"; zh="启动目标 (JSON)"; ja="起動対象 (JSON)"; ar="هدف التشغيل (JSON)"; ko="실행 대상 (JSON)" }
         /// The page's two parts: the groups as they are, to rearrange, over the saved workspaces.
         let groupsNow = { en="Groups now"; zh="当前分组"; ja="今のグループ"; ar="المجموعات الآن"; ko="현재 그룹" }
         let groupsNowDescription = { en="Rearrange this desktop's tabs and panes."

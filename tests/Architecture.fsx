@@ -7,7 +7,9 @@ open System.IO
 open System.Threading
 open System.Windows.Forms
 open Bemo
+#nowarn "44"
 
+let mutable private scriptInitializationComplete = false
 let check condition message = if not condition then failwith message
 /// Checks the state it saw rather than asking again, which can catch a later change.
 let pumpUntil description predicate =
@@ -25,6 +27,7 @@ let pump milliseconds =
         Thread.Sleep(5)
 
 let main() =
+    check scriptInitializationComplete "Test body ran inside its script initializer"
     let traceDirectory = System.IO.Path.GetTempPath()
     check (isNull(StartupTrace.resolvePath null traceDirectory (fun _ -> false))) "Startup tracing was enabled without an explicit opt-in"
     check (StartupTrace.resolvePath "chosen.jsonl" traceDirectory (fun _ -> true)="chosen.jsonl") "Startup tracing ignored the environment override"
@@ -280,12 +283,37 @@ let main() =
         api.setValue("enableCtrlNumberHotKey",box false)
         api.setValue("alignment",box "Center")
         api.setValue("autoHideMode",box "Never")
+        let startupExceptions = Collections.Concurrent.ConcurrentQueue<string>()
+        use startupTrace = AppDomain.CurrentDomain.FirstChanceException.Subscribe(fun args ->
+            if Thread.CurrentThread.ManagedThreadId<>uiThread then
+                startupExceptions.Enqueue(sprintf "thread=%d %s: %s\n%s" Thread.CurrentThread.ManagedThreadId
+                    (args.Exception.GetType().FullName) args.Exception.Message args.Exception.StackTrace))
+        // Font/GDI readiness is a separate fixture precondition, not dispatcher latency.
+        let fontClock = Diagnostics.Stopwatch.StartNew()
+        printfn "FONT_PRECONDITION_BEGIN main=%d" uiThread
+        for style in [Drawing.FontStyle.Regular;Drawing.FontStyle.Italic;Drawing.FontStyle.Bold;Drawing.FontStyle.Bold ||| Drawing.FontStyle.Italic] do
+            use font = TabMetrics.font 0 style
+            check (font.Height>0) "Tab font precondition failed"
+            printfn "FONT_PRECONDITION_STYLE style=%A elapsedMs=%d" style fontClock.ElapsedMilliseconds
+        printfn "FONT_PRECONDITION_COMPLETE elapsedMs=%d" fontClock.ElapsedMilliseconds
         let live = apiDesktop.createGroup(false) :?> GroupInfo
         let onGroup action =
             let mutable result = None
+            let mutable phase = "queued"
             live.invokeGroup(fun () ->
-                result <- Some(try Choice1Of2(action live.group) with error -> Choice2Of2 error))
-            pumpUntil "Group settings update deadlocked" (fun () -> result.IsSome)
+                phase <- "entered"
+                result <- Some(try Choice1Of2(action live.group) with error -> Choice2Of2 error)
+                phase <- "completed")
+            let mutable groupStack = "not sampled"
+            use sample = new System.Threading.Timer((fun _ ->
+                try
+                    live.workerThread.Suspend()
+                    try groupStack <- string(Diagnostics.StackTrace(live.workerThread,true))
+                    finally live.workerThread.Resume()
+                with captureError -> groupStack <- captureError.Message),null,4000,Timeout.Infinite)
+            try pumpUntil "Group settings update deadlocked" (fun () -> result.IsSome)
+            with error ->
+                failwithf "%s: callback phase=%s groupExited=%b\nGROUP_STACK:\n%s\n%s" error.Message phase live.isExited groupStack (String.concat "\n" (startupExceptions.ToArray()))
             match result.Value with Choice1Of2 value -> value | Choice2Of2 error -> raise error
         let positions() = onGroup(fun group -> group.ts.getAlignment TabUp,group.ts.getAlignment TabDown)
         check (positions()=(TabCenter,TabCenter)) "New group ignored initial alignment"
@@ -1605,3 +1633,4 @@ let main() =
     pump 100
     printfn "PASS: atomic/deferred saves, failure retry and backup recovery, subscriptions, temporary state, coalesced scans, dispatch, group cleanup, popup disposal and tab search."
 TestInit.run main
+scriptInitializationComplete <- true

@@ -726,6 +726,10 @@ let main() =
                         group.addWindow(partner,false)
                         group.execute(FillPane(partner,[Second])))
                     waitOperation()
+                    let filledState = onGroup(fun group -> group.windows.items.list,group.splitLayout,
+                                                           WorkspaceRuntime.registry.Owner source,WorkspaceRuntime.registry.Owner partner,
+                                                           WorkspaceRuntime.canJoin(group.groupToken,partner,group.windows.items.list))
+                    check ((let _,layout,_,_,_ = filledState in layout.IsSome)) (sprintf "Filling the empty pane removed the split: %A" filledState)
                     check (onGroup(fun group -> sides group=(Leaf(Occupied source),Leaf(Occupied partner)))) "A joining window did not fill the empty pane"
                     // Once filled, there is no empty pane for Esc to close.
                     onGroup(fun group -> group.closeEmptyPane())
@@ -1490,23 +1494,26 @@ let main() =
                     group.windows.items.sortBy(fun hwnd -> referenceOS.windowFromHwnd(hwnd).zorder) |> ignore)
                 samples (sprintf "%dtabs-order" count) 100 (fun group _ -> invoke "inZorder" group [|box group.windows.items|] |> ignore)
                 let bounds = Rect(Pt(-20000,-20000),Sz(640,480))
+                let visibleFrame (target:Rect) =
+                    let head = OS().windowFromHwnd(handles.Head)
+                    let own,seen = head.bounds,head.visibleBounds
+                    Rect(Pt(target.x+seen.x-own.x,target.y+seen.y-own.y),
+                         Sz(target.width-(own.width-seen.width),target.height-(own.height-seen.height)))
                 let setBounds (group:WindowGroup) (target:Rect) =
                     let field = typeof<WindowGroup>.GetFields(flags) |> Array.find(fun field -> field.Name="placement")
                     let cell = field.GetValue(group)
                     // The visible frame as the group records it: the target less the window's own borders.
                     let head = OS().windowFromHwnd(handles.Head)
-                    let own,seen = head.bounds,head.visibleBounds
-                    let frame = Rect(Pt(target.x+seen.x-own.x,target.y+seen.y-own.y),
-                                     Sz(target.width-(own.width-seen.width),target.height-(own.height-seen.height)))
+                    let frame = visibleFrame target
                     let value = Some(target,head.placement,frame)
                     cell.GetType().GetMethod("set").Invoke(cell,[|box value|]) |> ignore
+                let frame = visibleFrame bounds
                 if count=2 then
                     // Tabs sit on the frame the user sees; a sizable window's rect also holds
                     // invisible resize borders, which put left-aligned tabs past its left edge.
                     let window = Win32Helper.GetWindowRectangle(handles.Head)
                     let visible = Win32Helper.GetVisibleWindowRectangle(handles.Head)
                     check (visible.Left>window.Left && visible.Right<window.Right && visible.Top>=window.Top) (sprintf "Visible frame %A keeps the resize borders of %A" visible window)
-                    let frame = Rect(bounds.location.add(Pt(8,0)),bounds.size.add(Sz(-16,-8)))
                     onGroup(fun group ->
                         let field = typeof<WindowGroup>.GetFields(flags) |> Array.find(fun field -> field.Name="placement")
                         let cell = field.GetValue(group)
@@ -1515,7 +1522,16 @@ let main() =
                         check (group.placementBounds=bounds) "Grouped windows were not restored to the full window rect")
                 onGroup(fun group -> setBounds group bounds; invoke "updatePlacements" group [||] |> ignore)
                 samples (sprintf "%dtabs-repeat-placement" count) 20 (fun group _ -> invoke "updatePlacements" group [||] |> ignore)
-                check (onGroup(fun group -> group.zorder.value.list.Tail |> List.forall(fun hwnd -> OS().windowFromHwnd(hwnd).bounds=bounds))) (sprintf "Tabs did not take the group bounds, so every placement moves them again: %A" (onHelper(fun () -> forms |> List.take count |> List.map(fun form -> form.MinimumSize))))
+                let actualBounds =
+                    handles
+                    |> List.take count
+                    |> List.map(fun hwnd ->
+                        let window = OS().windowFromHwnd(hwnd)
+                        hwnd,window.bounds,window.visibleBounds,window.placement.showCmd)
+                let minimumSizes = onHelper(fun () -> forms |> List.take count |> List.map(fun form -> form.MinimumSize))
+                let placementIdle = onGroup(fun group -> group.isPlacementIdle)
+                check (onGroup(fun group -> group.zorder.value.list.Tail |> List.forall(fun hwnd -> OS().windowFromHwnd(hwnd).visibleBounds=frame)))
+                      (sprintf "Tabs did not take the group's visible frame, so every placement moves them again: bounds=%A target=%A minimum=%A idle=%b" actualBounds frame minimumSizes placementIdle)
                 let changes = forms |> List.sumBy(fun form -> form.Changes)
                 onGroup(fun group -> invoke "updatePlacements" group [||] |> ignore)
                 pumpUntil(fun () -> onGroup(fun group -> group.isPlacementIdle))
@@ -1849,9 +1865,10 @@ let main() =
                     let right = rects |> List.map(fun r -> r.right) |> List.max
                     let top,bottom = rects |> List.map(fun r -> r.top) |> List.min,rects |> List.map(fun r -> r.bottom) |> List.max
                     let middle = (top+bottom)/2
-                    check ((nearTabs (Pt(right+Dpi.scale 60,middle))).IsSome) "A tab just past the end of the row is not taken in"
-                    check ((nearTabs (Pt(right+Dpi.scale (DragRouting.stripReach+10),middle))).IsNone) "A tab well past the end of the row is still taken in"
-                    check ((nearTabs (Pt(right+Dpi.scale 60,bottom+Dpi.scale (DragRouting.stripMargin+10)))).IsNone) "A tab below the row is taken in"
+                    let scaled value = onGroup(fun _ -> Dpi.scale value)
+                    check ((nearTabs (Pt(right+scaled 60,middle))).IsSome) "A tab just past the end of the row is not taken in"
+                    check ((nearTabs (Pt(right+scaled (DragRouting.stripReach+10),middle))).IsNone) "A tab well past the end of the row is still taken in"
+                    check ((nearTabs (Pt(right+scaled 60,bottom+scaled (DragRouting.stripMargin+10)))).IsNone) "A tab below the row is taken in"
                 // Sorting puts each program's tabs together in title order, and is then greyed out.
                 do
                     let sortItem() = menu handles.Head |> List.find(fun item -> item.text=Localization.tr Strings.TabMenu.sortTabs)

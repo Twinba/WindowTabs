@@ -66,6 +66,10 @@
     <Compile Include="Shared\WindowTitle.fs" />
     <Compile Include="Shared\WindowShortcuts.fs" />
     <Compile Include="Shared\MouseGestures.fs" />
+    <Compile Include="Shared\WorkspaceIdentity.fs" />
+    <Compile Include="Shared\WorkspaceDocument.fs" />
+    <Compile Include="Shared\WorkspaceCatalogStore.fs" />
+    <Compile Include="Shared\WorkspaceRuntime.fs" />
     <Compile Include="Shared\ProgramTypes.fs" />
     <Compile Include="Shared\Localization.fs" />
     <Compile Include="Shared\Strings.fs" />
@@ -134,6 +138,7 @@
     <Compile Include="ManagerViewService\SettingsTreeList.fs" />
     <Compile Include="ManagerViewService\SettingsBindings.fs" />
     <Compile Include="ManagerViewService\SettingsListPage.fs" />
+    <Compile Include="ManagerViewService\WorkspaceDialogs.fs" />
     <Compile Include="ManagerViewService\Views\GeneralView.fs" />
     <Compile Include="ManagerViewService\Views\AppGroupingRulesView.fs" />
     <Compile Include="ManagerViewService\Views\AppearanceView.fs" />

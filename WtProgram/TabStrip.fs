@@ -599,6 +599,7 @@ type TabStrip(monitor:ITabStripMonitor) as this =
     member private this.update() =
         if not this.visible then this.hideTitle()
         let target = if this.isShrunk then 0.0 else 1.0
+        let mutable animateAfterPaint = false
         dropRevealImages()
         if this.visible then
             if target<>revealTarget then
@@ -606,12 +607,17 @@ type TabStrip(monitor:ITabStripMonitor) as this =
                 // The first frame and an empty strip have nothing to move from.
                 if renderedFrames>0L && not this.isEmpty && TabReveal.enabled() then
                     revealFrom <- reveal
-                    revealClock.Restart()
-                    revealTimer.Start()
+                    // Rendering the starting frame can itself be slow under load. It is not part
+                    // of the transition: counting it made the first timer tick jump to the end.
+                    revealTimer.Stop()
+                    animateAfterPaint <- true
                 else
                     reveal <- target
                     revealTimer.Stop()
             this.paint()
+            if animateAfterPaint then
+                revealClock.Restart()
+                revealTimer.Start()
         else
             revealTimer.Stop()
             revealTarget <- target

@@ -6,8 +6,8 @@ param([ValidateRange(1, 3600)][int]$TimeoutSeconds = 120, [switch]$Coverage,
       [switch]$NoRetry,
       # Run the suites on the current desktop instead of a hidden one, to watch them.
       [switch]$VisibleDesktop,
-      [ValidateSet('Reliability', 'Architecture', 'SplitView', 'GroupEditor', 'StartupGrouping', 'DpiLayout', 'SettingsTheme', 'SettingsEditors', 'TabShadow', 'WindowIcon', 'GroupLifecycle', 'GroupOperations', 'CommandPalette', 'PopupRendering', 'TabInteraction', 'TaskbarPreview', 'PrintWindowProbe', 'MouseGestures', 'SplitViewDesktop')]
-      [string[]]$Suites = @('Reliability', 'Architecture', 'SplitView', 'GroupEditor', 'StartupGrouping', 'DpiLayout', 'SettingsTheme', 'SettingsEditors', 'TabShadow', 'WindowIcon', 'GroupLifecycle', 'GroupOperations', 'CommandPalette', 'PopupRendering', 'TabInteraction', 'TaskbarPreview', 'PrintWindowProbe', 'MouseGestures'))
+      [ValidateSet('Reliability', 'Architecture', 'SplitView', 'GroupEditor', 'StartupGrouping', 'GroupingIsolation', 'WorkspaceIdentity', 'WorkspaceRuntime', 'WorkspaceCompanion', 'DpiLayout', 'SettingsTheme', 'SettingsEditors', 'TabShadow', 'WindowIcon', 'GroupLifecycle', 'MinimizeAnchor', 'GroupOperations', 'CommandPalette', 'PopupRendering', 'TabInteraction', 'TaskbarPreview', 'PrintWindowProbe', 'MouseGestures', 'SplitViewDesktop')]
+      [string[]]$Suites = @('Reliability', 'Architecture', 'SplitView', 'GroupEditor', 'StartupGrouping', 'GroupingIsolation', 'WorkspaceIdentity', 'WorkspaceRuntime', 'DpiLayout', 'SettingsTheme', 'SettingsEditors', 'TabShadow', 'WindowIcon', 'GroupLifecycle', 'MinimizeAnchor', 'GroupOperations', 'CommandPalette', 'PopupRendering', 'TabInteraction', 'TaskbarPreview', 'PrintWindowProbe', 'MouseGestures'))
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw 'The .NET SDK (dotnet) is required.' }
@@ -50,6 +50,16 @@ try {
     # Every host uses the same packages; restore once before compiling the separate suites.
     dotnet restore tests\TestHost.fsproj "-p:TestName=$($names[0])" -v:quiet -nologo
     if ($LASTEXITCODE -ne 0) { throw 'Test host restore failed.' }
+    if ('WorkspaceRuntime' -in $names) {
+        # A console-only synthetic peer verifies both directions of cross-architecture reads.
+        dotnet build tests\ProcessContextProbe\ProcessContextProbe.csproj -v:quiet -nologo -clp:NoSummary
+        if ($LASTEXITCODE -ne 0) { throw 'Process context probe compilation failed.' }
+    }
+    if ('WorkspaceRuntime' -in $names -or 'WorkspaceCompanion' -in $names) {
+        # The contract suite pins this helper as data; compile it, never execute it here.
+        dotnet build tests\TestHost.fsproj --no-restore '-p:TestName=WorkspaceAcceptanceHost' -v:quiet -nologo -clp:NoSummary
+        if ($LASTEXITCODE -ne 0) { throw 'Acceptance helper compilation failed.' }
+    }
     if ('PrintWindowProbe' -in $names -or 'GroupOperations' -in $names) {
         dotnet build tests\TestHost.fsproj --no-restore '-p:TestName=PrintWindowHelper' -v:quiet -nologo -clp:NoSummary
         if ($LASTEXITCODE -ne 0) { throw 'PrintWindow helper compilation failed.' }

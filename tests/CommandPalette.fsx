@@ -1280,6 +1280,7 @@ let main() =
             |> Seq.pick(function :? SettingsActionButton as b when b.Text=tr Strings.TabMenu.confirmSelection -> Some b | _ -> None)
         let pickerRows() =
             Application.OpenForms |> Seq.cast<Form> |> Seq.filter(fun f -> f.Visible)
+            |> Seq.toList |> List.rev
             |> Seq.collect(fun f -> f.Controls |> Seq.cast<Control>)
             |> Seq.pick(function :? SettingsTreeList as t when t.ColumnSpans.Length=2 -> Some t | _ -> None)
         let click (rows:SettingsTreeList) x y =

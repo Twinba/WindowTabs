@@ -34,18 +34,24 @@ type Settings(isStandAlone, ?saveDelay:int) as this =
     let store = new SettingsFileStore(settingsPath,defaultArg saveDelay 250,(fun ex ->
         Alert.show AlertKind.Warning (tr Strings.Messages.settingsSaveFailed) (tr (Strings.Messages.unableToSaveSettings settingsPath ex.Message))),
                                       legacyPath)
+    let catalog = WorkspaceCatalogStore((fun () -> defaultArg this.settingsString "{}"),
+                                       (fun root -> this.settingsJson <- root),store.BackupWorkspace)
 
     do
+        store.Written.Add catalog.Saved
+        store.WriteFailed.Add catalog.WriteFailed
         hasExistingSettings <- this.fileExists
         Services.register(DispatchedSettings(this :> ISettings, InvokerService.invoker :> IDispatcher, published) :> ISettings)
 
     member this.clearCaches() =
-        store.Flush() |> ignore
-        cachedSettingsString <- None
-        cachedSettingsRec <- None
-        cachedJson <- None
-        valueCache.Clear()
-        published.Clear()
+        // A failed flush still owns the pending catalog and its durability tickets.
+        if store.Flush() then
+            catalog.Reload()
+            cachedSettingsString <- None
+            cachedSettingsRec <- None
+            cachedJson <- None
+            valueCache.Clear()
+            published.Clear()
 
     member this.path =
         settingsPath
@@ -61,9 +67,14 @@ type Settings(isStandAlone, ?saveDelay:int) as this =
         with get() = 
             if cachedSettingsString.IsNone then 
                 cachedSettingsString <- store.Read()
+                cachedSettingsString |> Option.iter catalog.RememberOriginal
             cachedSettingsString
 
         and set(newSettings : string option) =
+            // Do not let an unrelated edit erase duplicate properties before migration sees them.
+            this.settingsString |> Option.iter(fun raw -> JObject.ParseStrict raw |> ignore)
+            newSettings |> Option.iter(fun raw -> JObject.ParseStrict raw |> ignore)
+            newSettings |> Option.iter catalog.Scheduled
             cachedSettingsString <- newSettings
             cachedSettingsRec <- None
             cachedJson <- None
@@ -338,6 +349,10 @@ type Settings(isStandAlone, ?saveDelay:int) as this =
             settingsJson.setObject("tabAppearance",AppearanceJson.writeLegacy settings.appearance.geometry settings.appearance.legacyPalette)
             this.settingsJson <- settingsJson
             ThemeService.publishPreferences settings.appearance
+
+    interface IWorkspaceCatalogSettings with
+        member _.workspaceCatalog = Some catalog
+        member _.flushWorkspace() = store.Flush()
 
     interface ISettings with
 

@@ -37,15 +37,29 @@ module NativeDiagnostics =
                 true)
             EnumThreadWindows(uint32 thread.Id,callback,IntPtr.Zero) |> ignore
             GC.KeepAlive(callback)
-// Script initializers call TestInit.run and return after Application.Run exits.
+// Script initializers register their body; execute it only after their CLR locks are released.
 [<STAThread;EntryPoint>]
 let main _ =
-    (Bemo.InvokerService.invoker :> IDisposable).Dispose()
-    System.Windows.Forms.Application.Exit()
-    System.Windows.Forms.Application.ExitThread()
-    GC.Collect()
-    GC.WaitForPendingFinalizers()
-    NativeDiagnostics.assertNoHostedMenuHook()
-    NativeDiagnostics.remainingWindows()
-    Console.WriteLine("TEST_BODY_COMPLETE")
-    0
+    let shutdown diagnostics =
+        (Bemo.InvokerService.invoker :> IDisposable).Dispose()
+        System.Windows.Forms.Application.Exit()
+        System.Windows.Forms.Application.ExitThread()
+        GC.Collect()
+        GC.WaitForPendingFinalizers()
+        if diagnostics then
+            NativeDiagnostics.assertNoHostedMenuHook()
+            NativeDiagnostics.remainingWindows()
+    try
+        if Environment.GetEnvironmentVariable("WINDOWTABS_TEST_FORCE_FAILURE")="1" then
+            invalidOp "Synthetic test-host failure probe"
+        TestInit.executePending()
+        shutdown true
+        Console.WriteLine("TEST_BODY_COMPLETE")
+        0
+    with error ->
+        // A test failure belongs in redirected stderr, never in a Windows crash dialog.
+        Console.Error.WriteLine("TEST_BODY_FAILED")
+        Console.Error.WriteLine(error.ToString())
+        try shutdown false
+        with cleanup -> Console.Error.WriteLine("TEST_CLEANUP_FAILED: "+cleanup.ToString())
+        1

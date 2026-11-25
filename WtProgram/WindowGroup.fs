@@ -2872,7 +2872,7 @@ type WindowGroup(enableSuperBar:bool, plugins:List2<IPlugin>, initialAppearance:
         | _ -> ()
       
     member this.addWindow(hwnd, withDelay) = this.withUpdate <| fun() ->
-       if not isDestroyed.value && this.windows.contains(hwnd).not then
+       if not isDestroyed.value && this.windows.contains(hwnd).not && WorkspaceRuntime.canJoin(this.groupToken,hwnd,this.windows.items.list) then
             if withDelay then System.Threading.Thread.Sleep(250)
             let window = this.os.windowFromHwnd(hwnd)                
             let window = this.os.windowFromHwnd(hwnd)

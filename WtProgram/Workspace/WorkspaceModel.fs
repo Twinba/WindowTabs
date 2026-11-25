@@ -47,6 +47,12 @@ type WorkspaceWindow() as this =
     let removedEvent = Event<_>()
     let data = ModelObject()
     let mutable savedProcessPath = ""
+    let mutable original : (JObject * JObject) option = None
+    member val slotId : SlotId option = None with get,set
+    member val launchTarget : WorkspaceLaunchTarget option = None with get,set
+    member val capturedHwnd = IntPtr.Zero with get,set
+    member private _.keepRaw(raw,baseline) = original <- Some(WorkspaceDocument.clone raw,baseline)
+    member this.ensureIdentity() = if this.slotId.IsNone then this.slotId <- Some(SlotId(Guid.NewGuid()))
 
     member this.name 
         with get() = data.get("name").cast<string>()
@@ -77,6 +83,8 @@ type WorkspaceWindow() as this =
             nameEditor.value <- this.name
             let titleEditor = TextEditor() :> IPropEditor
             titleEditor.value <- this.title
+            let targetEditor = TextEditor() :> IPropEditor
+            targetEditor.value <- (match this.serialize().["launchTarget"] with null -> "" | value -> value.ToString())
             let matchTypes = [| WorkspaceWindowTitleMatchType.ExactMatch; WorkspaceWindowTitleMatchType.StartsWith;
                                WorkspaceWindowTitleMatchType.EndsWith; WorkspaceWindowTitleMatchType.Contains;
                                WorkspaceWindowTitleMatchType.RegEx |]
@@ -86,31 +94,63 @@ type WorkspaceWindow() as this =
                 member x.fields =
                     [ TextField(tr Strings.Common.name, nameEditor)
                       TextField(tr Strings.Common.title, titleEditor)
-                      ChoiceField(tr Strings.Workspaces.matchMethod, matchTypes |> Array.map MatchTypeText.label, matchTypeIndex) ]
+                      ChoiceField(tr Strings.Workspaces.matchMethod, matchTypes |> Array.map MatchTypeText.label, matchTypeIndex)
+                      TextField(tr Strings.Workspaces.launchTarget,targetEditor) ]
                 member x.ok() =
                     let matchType = matchTypes.[max 0 matchTypeIndex.Value]
                     WindowTitleMatcher.compile (int matchType) (titleEditor.value.cast<string>()) |> ignore
+                    let target = targetEditor.value.cast<string>()
+                    let parsed = if String.IsNullOrWhiteSpace target then None else Some(WorkspaceWindow.readTarget(JObject.ParseStrict target))
                     this.name <- nameEditor.value.cast<string>()
                     this.title <- titleEditor.value.cast<string>()
                     this.matchType <- matchType
+                    this.launchTarget <- parsed
             }
 
-    member this.serialize() =
+    member private this.known() =
         let obj = JObject()
+        this.slotId |> Option.iter(fun (SlotId id) -> obj.["slotId"] <- JValue(id.ToString("D")))
         obj.setString("name", this.name)
         obj.setString("title", this.title)
         obj.setString("processPath", this.processPath)
         obj.setInt32("zorder", this.zorder)
         obj.setInt32("matchType", int32(this.matchType))
+        this.launchTarget |> Option.iter(fun target ->
+            let value = JObject()
+            value.["arguments"] <- JArray(target.arguments |> List.map(fun arg -> arg :> obj))
+            value.setString("workingDirectory",target.workingDirectory)
+            value.setString("identityArgument",target.identityArgument)
+            if target.requiresConfirmation then value.["requiresConfirmation"] <- JValue(true)
+            obj.["launchTarget"] <- value)
         obj
+
+    static member readTarget(obj:JObject) =
+        let args = match obj.["arguments"] with
+                   | :? JArray as args -> args |> Seq.map(fun arg ->
+                       if arg.Type<>JTokenType.String then invalidArg "arguments" "Expected strings"
+                       arg.Value<string>()) |> Seq.toList
+                   | _ -> invalidArg "arguments" "Expected an argument array"
+        let target = {arguments=args;workingDirectory=WorkspaceData.text obj "workingDirectory" "";identityArgument=WorkspaceData.text obj "identityArgument" "";requiresConfirmation=(match obj.["requiresConfirmation"] with null -> false | value when value.Type=JTokenType.Boolean -> value.Value<bool>() | _ -> invalidArg "requiresConfirmation" "Expected a boolean")}
+        WorkspaceTargets.validate target
+        target
+
+    member this.serialize() =
+        let current = this.known()
+        match original with Some(raw,baseline) -> WorkspaceDocument.patch raw baseline current | _ -> current
 
     static member deserialize(obj:JObject) =
         let window = WorkspaceWindow()
-        window.name <- obj.getString("name").Value
-        window.title <-  obj.getString("title").Value
+        window.name <- WorkspaceData.text obj "name" "Window"
+        window.title <- WorkspaceData.text obj "title" ""
         window.processPath <- WorkspaceData.text obj "processPath" ""
-        window.zorder <- obj.getInt32("zorder").Value
-        window.matchType <- enum<WorkspaceWindowTitleMatchType>(obj.getInt32("matchType").Value)
+        window.zorder <- WorkspaceData.number obj "zorder" 0
+        window.matchType <- enum<WorkspaceWindowTitleMatchType>(WorkspaceData.number obj "matchType" 0)
+        match obj.["launchTarget"] with
+        | :? JObject as target -> window.launchTarget <- Some(WorkspaceWindow.readTarget target)
+        | null -> ()
+        | _ -> invalidArg "launchTarget" "Expected a launch target object"
+        if not(isNull obj.["slotId"]) then window.slotId <- Some(SlotId(WorkspaceDocument.id obj "slotId"))
+        window.keepRaw(obj,window.known())
         window
     
     
@@ -123,8 +163,19 @@ and
     [<DefaultValue>] val mutable workspace : Workspace
     let mutable _windows  = System.Collections.Generic.List<Dynamic>()
     let removedEvent = Event<_>()
+    let mutable original : (JObject * JObject) option = None
+    let mutable originalSplit : SavedSplit option = None
+    let mutable originalSlots : SlotId option list = []
     member val tabLayout : GroupTabLayout option = None with get,set
     member val split : SavedSplit option = None with get,set
+    member val groupId : GroupId option = None with get,set
+    member this.ensureIdentity() =
+        if this.groupId.IsNone then this.groupId <- Some(GroupId(Guid.NewGuid()))
+        for window in this.windows.list do (window :?> WorkspaceWindow).ensureIdentity()
+    member private this.keepRaw(raw,baseline) =
+        original <- Some(WorkspaceDocument.clone raw,baseline)
+        originalSplit <- this.split
+        originalSlots <- this.windows.list |> List.map(fun window -> (window :?> WorkspaceWindow).slotId)
 
     member this.addWindow(window) =
         _windows.Add(window)
@@ -135,7 +186,7 @@ and
         // A group without windows restores nothing, so deleting its last window deletes it too.
         if _windows.Count=0 then removedEvent.Trigger()
 
-    member this.windows = List2(_windows)
+    member this.windows : List2<Dynamic> = List2(_windows)
     member this.children = this.windows
     
     interface IWorkspaceNode with
@@ -152,20 +203,41 @@ and
                 member x.ok() = this?name <- nameEditor.value.cast<string>()
             }
     
-    member this.serialize() =
+    member private this.known() =
         let placementObj = WorkspaceData.writePlacement this.placement
         let windowObjects = this.children.map <| fun child -> child?serialize()
         let groupObj = JObject()
+        this.groupId |> Option.iter(fun (GroupId id) -> groupObj.["groupId"] <- JValue(id.ToString("D")))
         groupObj.setString("name", this.name)
         groupObj.setObject("placement", placementObj)
         groupObj.setObjectArray("windows", windowObjects)
         this.tabLayout |> Option.iter(fun layout -> groupObj.["tabLayout"] <- WorkspaceData.writeTabLayout layout)
-        this.split |> Option.iter(fun split -> groupObj.["split"] <- WorkspaceData.writeSplit split)
+        this.split |> Option.iter(fun split ->
+            let windows = this.windows.list |> List.map(fun window -> (window :?> WorkspaceWindow).slotId)
+            let remap = original.IsSome && this.split=originalSplit && not originalSlots.IsEmpty
+            let panes = split.panes |> List.choose(fun (index,pane) ->
+                if not remap then Some(index,pane)
+                elif index<originalSlots.Length then
+                    match originalSlots.[index] with
+                    | Some id -> windows |> List.tryFindIndex((=) (Some id)) |> Option.map(fun index -> index,pane)
+                    | _ -> Some(index,pane)
+                else None)
+            if panes.Length>=2 then
+                let saved = WorkspaceData.writeSplit {split with panes=panes}
+                for token in saved.["panes"] :?> JArray do
+                    let pane = token :?> JObject
+                    let index = pane.["window"].Value<int>()
+                    if index>=0 && index<windows.Length then windows.[index] |> Option.iter(fun (SlotId id) -> pane.["slotId"] <- JValue(id.ToString("D")))
+                groupObj.["split"] <- saved)
         groupObj
+
+    member this.serialize() =
+        let current = this.known()
+        match original with Some(raw,baseline) -> WorkspaceDocument.patch raw baseline current | _ -> current
 
     static member deserialize(obj:JObject) =
         let group = WorkspaceGroup(
-            name = obj.getString("name").Value,
+            name = WorkspaceData.text obj "name" "Group",
             placement = WorkspaceData.placement (obj.getObject("placement").Value))
         obj.getObjectArray("windows").Value.map(WorkspaceWindow.deserialize).iter(group.addWindow)
         match obj.["tabLayout"] with
@@ -174,6 +246,8 @@ and
         match obj.["split"] with
         | :? JObject as split -> group.split <- (try Some(WorkspaceData.split split) with _ -> None)
         | _ -> ()
+        if not(isNull obj.["groupId"]) then group.groupId <- Some(GroupId(WorkspaceDocument.id obj "groupId"))
+        group.keepRaw(obj,group.known())
         group
 
 
@@ -184,6 +258,12 @@ and
     let removedEvent = Event<_>()
     [<DefaultValue>] val mutable name : string
     let mutable _groups  = System.Collections.Generic.List<Dynamic>()
+    let mutable original : (JObject * JObject) option = None
+    member val workspaceId : WorkspaceId option = None with get,set
+    member this.ensureIdentity() =
+        if this.workspaceId.IsNone then this.workspaceId <- Some(WorkspaceId(Guid.NewGuid()))
+        for group in this.groups.list do (group :?> WorkspaceGroup).ensureIdentity()
+    member private _.keepRaw(raw,baseline) = original <- Some(WorkspaceDocument.clone raw,baseline)
     
     member this.addGroup(group) =
         group.cast<IWorkspaceNode>().removed.Add <| fun()-> this.removeGroup(group)
@@ -192,7 +272,7 @@ and
     member this.removeGroup(group) =
         _groups.Remove(group).ignore
 
-    member this.groups = List2(_groups)
+    member this.groups : List2<Dynamic> = List2(_groups)
     member this.children = this.groups
 
     interface IWorkspaceNode with
@@ -209,18 +289,34 @@ and
                 member x.ok() = this?name <- nameEditor.value.cast<string>()
             }
 
-    member this.serialize() =
+    member private this.known() =
         let layoutObj = JObject()
+        this.workspaceId |> Option.iter(fun (WorkspaceId id) -> layoutObj.["workspaceId"] <- JValue(id.ToString("D")))
         layoutObj.setString("name", this.name)
         layoutObj.setObjectArray("groups", this.children.map <| fun child-> child?serialize())
         layoutObj
 
+    member this.serialize() =
+        let current = this.known()
+        match original with
+        | Some(raw,baseline) ->
+            let result = WorkspaceDocument.patch raw baseline current
+            // Empty legacy groups are invisible to the editor, but remain part of the document.
+            let groups = ResizeArray<JObject>(WorkspaceDocument.objects result "groups" |> List.filter(fun group -> not ((WorkspaceDocument.objects group "windows").IsEmpty)))
+            WorkspaceDocument.objects raw "groups" |> List.iteri(fun index group ->
+                if (WorkspaceDocument.objects group "windows").IsEmpty then groups.Insert(min index groups.Count,WorkspaceDocument.clone group))
+            result.["groups"] <- JArray(groups |> Seq.map(fun value -> value :> obj))
+            result
+        | _ -> current
+
     static member deserialize(obj:JObject) =
-        let groups = obj.getObjectArray("groups").Value.map(WorkspaceGroup.deserialize)
+        let groups = WorkspaceDocument.objects obj "groups" |> List.filter(fun group -> not ((WorkspaceDocument.objects group "windows").IsEmpty)) |> List.map WorkspaceGroup.deserialize
         let ws = Workspace(
-            name = obj.getString("name").Value
+            name = WorkspaceData.text obj "name" "Workspace"
         )
-        groups.iter(ws.addGroup)
+        groups |> List.iter ws.addGroup
+        if not(isNull obj.["workspaceId"]) then ws.workspaceId <- Some(WorkspaceId(WorkspaceDocument.id obj "workspaceId"))
+        ws.keepRaw(obj,ws.known())
         ws
 
 type WindowResolver(?windows:List2<IntPtr * string * string>) =
@@ -234,7 +330,7 @@ type WindowResolver(?windows:List2<IntPtr * string * string>) =
                     let window = os.windowFromHwnd(hwnd)
                     let title = window.text
                     let path = try window.pid.processPath with _ -> ""
-                    Some(hwnd,title,path)
+                    if (WorkspaceRuntime.registry.Owner hwnd).IsNone && not(WorkspaceRuntime.unresolved hwnd) then Some(hwnd,title,path) else None
                 with _ -> None)
 
     /// Without samePath any window with the title matches, e.g. an app updated into a new folder.
@@ -382,6 +478,8 @@ module WorkspaceRestore =
 /// (app, title or error) pairs; a failure that concerns no single window has no app.
 type WorkspaceRestoreResult = {
     workspace:string
+    ownership:WorkspaceId option
+    layoutWorkspace:WorkspaceId option
     restored:int
     missing:(string*string) list
     failed:(string*string) list
@@ -402,7 +500,7 @@ type WorkspaceRestoreResult = {
     launches:(string*string option) list }
     with
     static member Of(workspace,restored,missing,failed) =
-        { workspace=workspace; restored=restored; missing=missing; failed=failed; pending=[]; groups=[]; placed=[]; launchable=[]
+        { workspace=workspace; ownership=None; layoutWorkspace=None; restored=restored; missing=missing; failed=failed; pending=[]; groups=[]; placed=[]; launchable=[]
           windows=[]; openApps=[]; launches=[] }
     /// A second try after starting apps: everything restored so far counts, what is still
     /// missing is what the second try did not find, and apps that would not start count as failed.
@@ -489,7 +587,19 @@ type IWorkspaceModel =
     abstract member update : int * Workspace -> unit
     abstract member delete : int -> unit
       
-type WorkspaceModel() as this =
+module private WorkspaceCatalogAccess =
+    let private fallbacks = Runtime.CompilerServices.ConditionalWeakTable<ISettings,WorkspaceCatalogStore>()
+    let get (settings:ISettings) =
+        let supplied = match settings with :? IWorkspaceCatalogSettings as access -> access.workspaceCatalog | _ -> None
+        supplied |> Option.defaultWith(fun () ->
+            fallbacks.GetValue(settings,fun settings -> WorkspaceCatalogStore((fun () -> settings.root.ToString()),(fun root -> settings.root <- root),(fun _ -> ()))))
+
+type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inventory:unit -> IntPtr list,
+                    ?schedule:(unit -> bool) -> unit, ?clock:unit -> DateTime, ?closeWindow:IntPtr -> unit,
+                    ?identityArguments:IntPtr -> string list, ?readProfileContext:IntPtr -> ProcessCommandLine.Observation,
+                    ?readProcessEnvironment:int -> ProcessCommandLine.EnvironmentObservation,
+                    ?chromePolicyConfigured:unit -> bool, ?terminalWindowImage:string -> bool,
+                    ?codexWindowImage:string -> bool) as this =
     inherit Dynamic()
     let os = OS()
     let workspaceAddedEvt = Event<_>()
@@ -501,6 +611,47 @@ type WorkspaceModel() as this =
     let mutable creating = false
     let mutable readOnly = false
     let mutable recovery : JToken option = None
+    let mutable catalogRevision : string option = None
+    let mutable lastSave : WorkspaceSaveTicket option = None
+    let receipts = Dictionary<SlotId,WorkspaceLaunchReceipt>()
+    // A profile witness is process-local. Manual bindings and recovered claims cannot create one.
+    let launchProfiles = Dictionary<SlotId,WorkspaceProfileWitness>()
+    let now = defaultArg clock (fun () -> DateTime.UtcNow)
+    let candidates = defaultArg inventory (fun () -> Services.program.appWindows.list)
+    let recoveryInventory() = match inventory with Some read -> read() | None -> OS().windowsInZorder.map(fun window -> window.hwnd).list
+    let suppliedIdentityArguments = identityArguments
+    let identityArguments = defaultArg identityArguments (fun hwnd -> WorkspaceTargets.arguments (os.windowFromHwnd(hwnd).pid.commandLine))
+    let readProcessEnvironment = defaultArg readProcessEnvironment (fun pid ->
+        ProcessCommandLine.ReadEnvironmentObserved(pid,"VSCODE_DEV","VSCODE_PORTABLE","VSCODE_APPDATA","APPDATA","USERPROFILE","LOCALAPPDATA"))
+    let chromePolicyConfigured = defaultArg chromePolicyConfigured WorkspaceTargets.chromePolicyConfigured
+    let terminalWindowImage = defaultArg terminalWindowImage WorkspaceTargets.isWindowsTerminalWindow
+    let codexWindowImage = defaultArg codexWindowImage WorkspaceTargets.isCodexDesktopWindow
+    let suppliedLaunchAdapter = launchSlot.IsSome
+    let launchSlot = defaultArg launchSlot (fun slot ->
+        let target = slot.launchTarget |> Option.defaultWith(fun () -> invalidOp "Specific launch target required")
+        WorkspaceTargets.validate target
+        match WorkspaceTargets.codexThreadId target with
+        | Some thread ->
+            let start = Diagnostics.ProcessStartInfo(target.identityArgument)
+            start.UseShellExecute <- true
+            Diagnostics.Process.Start start |> ignore
+            CodexThreadRequest thread
+        | None ->
+            let terminalTitle = if WorkspaceTargets.isTerminalLauncher slot.processPath then Some("WindowTabs-"+Guid.NewGuid().ToString("N")) else None
+            let arguments=terminalTitle |> Option.map(fun title -> WorkspaceTargets.withTerminalReceiptTitle title target) |> Option.defaultValue target.arguments
+            let start = Diagnostics.ProcessStartInfo(slot.processPath,String.concat " " (arguments |> List.map WorkspaceTargets.quote))
+            start.UseShellExecute <- false
+            start.WorkingDirectory <- target.workingDirectory
+            use appProcess = Diagnostics.Process.Start start
+            match terminalTitle with
+            | Some title -> TerminalLaunch title
+            | None -> ProcessLaunch(appProcess.Id,appProcess.StartTime.ToUniversalTime().Ticks))
+    let requestClose = defaultArg closeWindow (fun hwnd ->
+        if not(WinUserApi.PostMessage(hwnd,WindowMessages.WM_CLOSE,IntPtr.Zero,IntPtr.Zero)) then invalidOp "Window did not accept a close request")
+    let schedule = defaultArg schedule (fun step ->
+        let timer = new Timer(Interval=100)
+        timer.Tick.Add(fun _ -> if step() then timer.Stop(); timer.Dispose())
+        timer.Start())
     /// Each group's tab layout and split as last read from its thread, by group token, so the
     /// session can be written at exit without waiting on the groups. The split names its windows
     /// by handle: by their places in the list read then, it named the wrong windows once a tab
@@ -517,7 +668,21 @@ type WorkspaceModel() as this =
 
     member this.workspaces =  _workspaces.list
     member _.isReadOnly = readOnly
+    member _.lastSaveTicket = lastSave
     member this.workspaceAdded = workspaceAddedEvt.Publish
+
+    member private this.synchronizeMembership() =
+        let definitions = this.workspaces.list |> List.collect(fun ws ->
+            match ws.workspaceId with
+            | None -> []
+            | Some workspace -> ws.groups.list |> List.collect(fun item ->
+                let group = item :?> WorkspaceGroup
+                group.windows.list |> List.choose(fun item ->
+                    let window = item :?> WorkspaceWindow
+                    match group.groupId,window.slotId with
+                    | Some group,Some slot -> Some({workspace=workspace;slot=slot},group)
+                    | _ -> None)))
+        WorkspaceRuntime.synchronize definitions (recoveryInventory())
 
     member this.selected
         with get() = _selected
@@ -534,10 +699,13 @@ type WorkspaceModel() as this =
 
     /// The groups as they are. Their tab layouts and splits are read on their own threads
     /// unless `fromCache`, which takes what was last read, for a save that cannot wait.
-    member private this.createWorkspace(fromCache:bool, complete:Workspace -> unit) =
+    member private this.createWorkspace(fromCache:bool, namedCapture:bool, groupTokens:Set<int> option, complete:Workspace -> unit) =
         let zorder = os.windowZorders
-        let groups = Services.desktop.groups.where(fun group -> not group.windows.isEmpty).enumerate.map <| fun (i, group) ->
-            let windowsInZorder = group.windows.sortBy(zorder.find)
+        let groups = Services.desktop.groups.choose(fun group ->
+            let live = group.windows.where(fun hwnd -> WinUserApi.IsWindow hwnd && (zorder.tryFind hwnd).IsSome)
+            if live.isEmpty || (groupTokens |> Option.exists(fun tokens -> not(tokens.Contains((group :?> GroupInfo).group.groupToken)))) || (namedCapture && (live.list |> List.exists(fun hwnd -> (WorkspaceRuntime.registry.Owner hwnd).IsSome))) then None
+            else Some(group,live)).enumerate.map <| fun (i, (group,live)) ->
+            let windowsInZorder = live.sortBy(zorder.find)
             let innerZorder = Map2(windowsInZorder.enumerate.map(fun(innerZorder, hwnd) -> hwnd, innerZorder))
             let wsGroup = WorkspaceGroup(
                 name = sprintf "Group %d" (i + 1),
@@ -545,7 +713,7 @@ type WorkspaceModel() as this =
                     let hwnd = windowsInZorder.head
                     os.windowFromHwnd(hwnd).placement)
             )
-            group.windows.enumerate.iter <| fun (j, hwnd) ->
+            live.enumerate.iter <| fun (j, hwnd) ->
                 let window = os.windowFromHwnd(hwnd)
                 let ww = WorkspaceWindow()
                 ww.name <- window.pid.exeName
@@ -553,9 +721,10 @@ type WorkspaceModel() as this =
                 ww.processPath <- window.pid.processPath
                 ww.zorder <- innerZorder.find(hwnd)
                 ww.matchType <- WorkspaceWindowTitleMatchType.ExactMatch
+                ww.capturedHwnd <- hwnd
                 wsGroup.addWindow(ww)
             // The split names its windows by their place in the list just saved.
-            let indexOf = Map2(group.windows.enumerate.map(fun (j,hwnd) -> hwnd,j))
+            let indexOf = Map2(live.enumerate.map(fun (j,hwnd) -> hwnd,j))
             let toSaved (parked:bool,frame:Rect,panes:(IntPtr * SavedPane) list) =
                 let panes = panes |> List.choose(fun (hwnd,pane) -> indexOf.tryFind hwnd |> Option.map(fun index -> index,pane))
                 if panes.Length>=2 then Some {parked=parked;frame=frame;panes=panes} else None
@@ -589,9 +758,82 @@ type WorkspaceModel() as this =
                         groups.iter(fun (_,group,_) -> ws.addGroup(group))
                         complete ws))
 
+    /// Resolve explicit identities without moving, activating or closing a window.
+    member private this.resolveOwned(workspace:Workspace,saved:List2<Dynamic * List2<Dynamic>>,lost:Dynamic -> unit) =
+        let allSlots = this.workspaces.list |> List.collect(fun ws -> ws.groups.list |> List.collect(fun item ->
+            let group = item :?> WorkspaceGroup
+            group.windows.list |> List.map(fun item -> ws,group,item :?> WorkspaceWindow)))
+        let owners = WorkspaceRuntime.registry.Owners |> Map.ofList
+        let matchesWith ownerOf (ws:Workspace,group:WorkspaceGroup,slot:WorkspaceWindow) hwnd =
+            match ws.workspaceId,group.groupId,slot.slotId with
+            | Some workspace,Some group,Some slotId ->
+                match ownerOf hwnd with
+                | Some owner -> owner.slot={workspace=workspace;slot=slotId} && owner.group=group
+                | None ->
+                    match slot.launchTarget,receipts.TryGetValue slotId with
+                    | Some target,(true,receipt) when WorkspaceTargets.automaticTarget slot.processPath target ->
+                        try
+                            let window = os.windowFromHwnd hwnd
+                            let authorized =
+                                match receipt,WorkspaceRuntime.observe hwnd with
+                                | ProcessLaunch(pid,started),Some observed -> observed.pid=pid && observed.processStarted=started
+                                | ProfileProcessLaunch(started,previous),Some observed -> WorkspaceTargets.profileProcessReceiptCurrent started previous observed
+                                | TerminalWindowLaunch(previous,title),Some observed -> WorkspaceTargets.terminalWindowReceiptCurrent previous title window.text observed && terminalWindowImage window.pid.processPath
+                                | CodexThreadLaunch(previous,_),Some observed -> WorkspaceTargets.codexThreadReceiptCurrent previous observed && codexWindowImage window.pid.processPath
+                                | WindowLaunch expected,Some observed -> observed=expected
+                                | _ -> false
+                            authorized &&
+                            match receipt with
+                            | WindowLaunch _ -> WorkspaceTargets.matchesWindowReceipt slot.processPath target window.pid.processPath (identityArguments hwnd)
+                            | ProcessLaunch _ | ProfileProcessLaunch _ -> WorkspaceTargets.matchesProcessReceipt slot.processPath slot.title target window.pid.processPath window.text (identityArguments hwnd)
+                            | TerminalWindowLaunch _ -> true // Authorization above binds a fresh official Terminal window to its unguessable title.
+                            | CodexThreadLaunch _ -> true // The official deep link and a sole fresh Codex window form the receipt.
+                            | TerminalLaunch _ | CodexThreadRequest _ -> false
+                        with _ -> false
+                    | _ -> false
+            | _ -> false
+        let matches = matchesWith (fun hwnd -> Map.tryFind hwnd owners)
+        let matchesCurrent = matchesWith WorkspaceRuntime.registry.Owner
+        let plan = WorkspaceAssignment.plan allSlots (candidates() |> List.distinct) matches
+        saved.map(fun (group,windows) -> group,windows.choose(fun item ->
+            let entry = plan |> List.tryFind(fun ((ws,_,slot),_) -> obj.ReferenceEquals(ws,workspace) && obj.ReferenceEquals(slot,item))
+            match entry with
+            | Some((ws,g,slot),Some hwnd) ->
+                let reference = {workspace=ws.workspaceId.Value;slot=slot.slotId.Value}
+                let previousOwner = WorkspaceRuntime.registry.Owner hwnd
+                match WorkspaceRuntime.stamp hwnd with
+                | Some observation when WorkspaceTargets.receiptStillCurrent
+                                            (fun () -> matchesCurrent (ws,g,slot) hwnd)
+                                            WorkspaceRuntime.observe observation &&
+                                        WorkspaceRuntime.claim(reference,g.groupId.Value,observation) ->
+                    match previousOwner,launchProfiles.TryGetValue reference.slot,receipts.TryGetValue reference.slot with
+                    | None,(true,profile),(true,receipt) ->
+                        try
+                            let causal =
+                                match receipt with
+                                | ProcessLaunch(pid,start) -> observation.pid=pid && observation.processStarted=start
+                                | ProfileProcessLaunch(start,previous) -> WorkspaceTargets.profileProcessReceiptCurrent start previous observation
+                                | TerminalWindowLaunch(previous,title) -> WorkspaceTargets.terminalWindowReceiptCurrent previous title (os.windowFromHwnd(hwnd).text) observation
+                                | CodexThreadLaunch(previous,_) -> WorkspaceTargets.codexThreadReceiptCurrent previous observation && codexWindowImage (os.windowFromHwnd(hwnd).pid.processPath)
+                                | TerminalLaunch _ | CodexThreadRequest _ -> false
+                                | WindowLaunch window -> window=observation
+                            let image=(os.windowFromHwnd hwnd).pid.processImage
+                            let actual=WorkspaceTargets.isolatedProfileArguments (identityArguments hwnd)
+                            if causal && image.ProcessStartedUtcTicks=observation.processStarted &&
+                               Bemo.Win32.WorkspaceProfilePath.ResolveFile image.LookupPath=profile.imageId &&
+                               (actual |> Option.exists(fun p -> String.Equals(profile.path,p,StringComparison.OrdinalIgnoreCase) &&
+                                                                  profile.directory.IsSameExistingDirectory(Bemo.Win32.WorkspaceProfilePath.ObserveDirectory p))) &&
+                               WorkspaceRuntime.observe hwnd=Some observation then
+                                WorkspaceRuntime.registry.RememberProfile({slot=reference;group=g.groupId.Value;window=observation},profile)
+                        with _ -> () // Optional corroboration. Future unreadable contexts still block.
+                    | _ -> ()
+                    Some(slot,hwnd)
+                | _ -> lost item; None
+            | _ -> lost item; None))
+
     /// Restores saved groups of windows; a group already restored into (by an earlier try)
     /// takes the windows found now.
-    member private this.restoreInto(name:string, saved:List2<Dynamic * List2<Dynamic>>, existing:(Dynamic*IGroup) list, placedBefore:(Dynamic*IntPtr) list) =
+    member private this.restoreInto(name:string, saved:List2<Dynamic * List2<Dynamic>>, existing:(Dynamic*IGroup) list, placedBefore:(Dynamic*IntPtr) list, ?named:Workspace, ?layoutWorkspace:Workspace) =
         let resolver = WindowResolver()
         let errors = ResizeArray<string*string>()
         let mutable restored = 0
@@ -603,30 +845,76 @@ type WorkspaceModel() as this =
             notFound.Add(item) |> ignore
             missing.Add(WorkspaceRestore.describe item)
         let used = ResizeArray<Dynamic*IGroup>(existing |> List.filter(fun (_,group) -> not (group :?> GroupInfo).isExited))
+        let current (group:WorkspaceGroup) (slot:WorkspaceWindow) hwnd =
+            try
+                match named,WorkspaceRuntime.registry.Owner hwnd with
+                | None,None -> not(WorkspaceRuntime.unresolved hwnd) && WinUserApi.IsWindow hwnd
+                | _,Some claim ->
+                    (named |> Option.orElse layoutWorkspace) |> Option.exists(fun workspace ->
+                        Some claim.slot.workspace=workspace.workspaceId && Some claim.slot.slot=slot.slotId && Some claim.group=group.groupId &&
+                        WorkspaceRuntime.observe hwnd=Some claim.window)
+                | _ -> false
+            with _ -> false
         TemporaryState.run Services.program.suspendTabMonitoring Services.program.resumeTabMonitoring (fun () ->
             let owners = Map2(Services.desktop.groups.collect(fun group -> group.windows.map(fun hwnd -> hwnd,group)))
-            let groups = WorkspaceRestore.resolve resolver saved lost (fun ex -> errors.Add("",ex.Message))
+            let groups =
+                match named with
+                | None ->
+                    let owned = layoutWorkspace |> Option.bind(fun ws -> ws.workspaceId) |> Option.map WorkspaceRuntime.registry.Snapshot |> Option.defaultValue []
+                    let bound (item:Dynamic) =
+                        let slot = item :?> WorkspaceWindow
+                        owned |> List.tryFind(fun claim -> Some claim.slot.slot=slot.slotId) |> Option.map(fun claim -> slot,claim.window.hwnd)
+                    let remaining = saved.map(fun (group,windows) -> group,windows.where(fun item -> (bound item).IsNone))
+                    let legacy = WorkspaceRestore.resolve resolver remaining lost (fun ex -> errors.Add("",ex.Message))
+                    saved.map(fun (group,windows) ->
+                        let found = legacy.tryFind(fun (other,_) -> obj.ReferenceEquals(other,group)) |> Option.map snd |> Option.defaultValue(List2())
+                        let protectedGroup = windows.list |> List.exists(fun item -> (bound item).IsSome)
+                        group,windows.choose(fun item ->
+                            match bound item with
+                            | Some window -> Some window
+                            | None when protectedGroup ->
+                                if not(notFound.Contains item) then lost item
+                                None
+                            | None -> found.tryFind(fun (slot,_) -> obj.ReferenceEquals(slot,item))))
+                | Some workspace ->
+                    this.resolveOwned(workspace,saved,lost)
             groups.iter(fun (groupInfo:Dynamic,resolved) ->
                 if not resolved.isEmpty then
                     let mutable destination = used |> Seq.tryFind(fun (each,_) -> obj.ReferenceEquals(each,groupInfo)) |> Option.map snd
+                    if named.IsSome && destination.IsNone then
+                        destination <- Services.desktop.groups.list |> List.tryFind(fun group ->
+                            not group.windows.isEmpty && (group.windows.list |> List.forall(fun hwnd ->
+                                WorkspaceRuntime.registry.Owner hwnd |> Option.exists(fun owner ->
+                                    owner.slot.workspace=named.Value.workspaceId.Value && owner.group=(groupInfo :?> WorkspaceGroup).groupId.Value))))
+                    destination |> Option.iter(fun group ->
+                        if not(used |> Seq.exists(fun (saved,_) -> obj.ReferenceEquals(saved,groupInfo))) then used.Add(groupInfo,group))
                     let successful = ResizeArray<WorkspaceWindow * IntPtr>()
                     let monitors = Mon.all.map(fun mon -> mon.displayRect,mon.workRect).list
                     let placement = WorkspaceData.fitPlacement monitors (groupInfo?placement)
                     resolved.iter(fun (saved,hwnd) ->
                         try
                             let window = os.windowFromHwnd(hwnd)
-                            if window.isWindow then
+                            let compatible = destination |> Option.forall(fun target ->
+                                WorkspaceRuntime.canJoin((target :?> GroupInfo).group.groupToken,hwnd,target.windows.list))
+                            if compatible && current (groupInfo :?> WorkspaceGroup) saved hwnd then
                                 // Complete native placement before detaching from the old group.
                                 WinUserApi.ShowWindow(hwnd,ShowWindowCommands.SW_RESTORE) |> ignore
+                                if not(current (groupInfo :?> WorkspaceGroup) saved hwnd) then invalidOp "Workspace window changed before placement"
                                 // Kept on screen by its visible frame: the window frame sticks out of the
                                 // work area by its invisible border, which pulled every edge window in.
                                 window.setPlacement(WorkspaceData.fitPlacementOf monitors window.bounds window.visibleBounds (groupInfo?placement))
                                 if destination.IsNone then
                                     let next = Services.desktop.createGroup(Services.settings.getValue("combineIconsInTaskbar").cast<bool>())
+                                    let protectedOwner =
+                                        if named.IsSome then named
+                                        elif resolved.list |> List.forall(fun (_,hwnd) -> (WorkspaceRuntime.registry.Owner hwnd).IsSome) then layoutWorkspace
+                                        else None
+                                    protectedOwner |> Option.iter(fun ws -> WorkspaceRuntime.registry.Reserve((next :?> GroupInfo).group.groupToken,ws.workspaceId.Value,(groupInfo :?> WorkspaceGroup).groupId.Value))
                                     (groupInfo :?> WorkspaceGroup).tabLayout |> Option.iter(fun layout ->
                                         (next :?> GroupInfo).invokeGroup(fun () -> (next :?> GroupInfo).group.applyTabLayout(layout)))
                                     destination <- Some next
                                     used.Add(groupInfo,next)
+                                if not(current (groupInfo :?> WorkspaceGroup) saved hwnd) then invalidOp "Workspace window changed before transfer"
                                 owners.tryFind(hwnd).iter(fun owner -> owner.removeWindow(hwnd))
                                 destination.Value.addWindow(hwnd,false)
                                 successful.Add(saved,hwnd)
@@ -634,7 +922,10 @@ type WorkspaceModel() as this =
                                 restoredWindows.Add(WorkspaceRestore.describe saved)
                             else lost saved
                         with ex -> errors.Add(fst (WorkspaceRestore.describe saved),ex.Message))
-                    try os.setZorder(WorkspaceRestore.zorder (List2(successful))) with ex -> errors.Add("",ex.Message)
+                    try
+                        let verified = successful |> Seq.filter(fun (slot,hwnd) -> current (groupInfo :?> WorkspaceGroup) slot hwnd)
+                        os.setZorder(WorkspaceRestore.zorder (List2(verified)))
+                    with ex -> errors.Add("",ex.Message)
                     // The split comes back among the windows found, those of an earlier try too,
                     // once they are all in the group, its frame kept on screen on its own: the
                     // placement's correction allows for a window frame that sticks out by its
@@ -656,7 +947,9 @@ type WorkspaceModel() as this =
                         | layout ->
                             let frame = WorkspaceData.fitRect (Mon.all.map(fun mon -> mon.workRect).list) split.frame
                             let info = group :?> GroupInfo
-                            info.invokeGroup(fun () -> info.group.restoreLayout(layout,frame))
+                            info.invokeGroup(fun () ->
+                                if present |> List.forall(fun (slot,hwnd) -> current (groupInfo :?> WorkspaceGroup) (slot :?> WorkspaceWindow) hwnd) then
+                                    info.group.restoreLayout(layout,frame))
                     | _ -> ()))
         let pending =
             saved.list |> List.collect(fun (groupInfo,windows) ->
@@ -665,21 +958,35 @@ type WorkspaceModel() as this =
                     | :? WorkspaceWindow as window when notFound.Contains(item) -> Some(groupInfo,window)
                     | _ -> None))
         let openPaths = Services.program.appWindows.choose(fun hwnd -> try Some(os.windowFromHwnd(hwnd).pid.processPath) with _ -> None).list
-        { workspace=name; restored=restored; missing=List.ofSeq missing; failed=List.ofSeq errors; pending=pending
+        { workspace=name; ownership=(named |> Option.bind(fun ws -> ws.workspaceId)); layoutWorkspace=(layoutWorkspace |> Option.bind(fun ws -> ws.workspaceId)); restored=restored; missing=List.ofSeq missing; failed=List.ofSeq errors; pending=pending
           groups=List.ofSeq used
           placed=List.ofSeq placedAll
-          launchable=WorkspaceRestore.launchable openPaths File.Exists (pending |> List.map(fun (_,window) -> window.processPath))
+          launchable=(if named.IsSome then [] else WorkspaceRestore.launchable openPaths File.Exists (pending |> List.map(fun (_,window) -> window.processPath)))
           windows=List.ofSeq restoredWindows; openApps=openPaths; launches=[] }
 
-    member private this.restoreWorkspace(workspace:Workspace) =
-        this.restoreInto(workspace.name,workspace.children.map(fun groupInfo -> groupInfo,(groupInfo?windows : List2<Dynamic>)),[],[])
+    member private this.restoreWorkspace(workspace:Workspace,?strict:bool) =
+        this.restoreInto(workspace.name,workspace.children.map(fun groupInfo -> groupInfo,(groupInfo?windows : List2<Dynamic>)),[],[],
+            ?named=(if defaultArg strict false && workspace.workspaceId.IsSome then Some workspace else None),
+            ?layoutWorkspace=(if not(defaultArg strict false) && workspace.workspaceId.IsSome then Some workspace else None))
+
+    member this.restoreOwnedNamed(name:string) =
+        let ws = this.named name
+        if readOnly || catalogRevision<>Some(WorkspaceDocument.fingerprint((WorkspaceCatalogAccess.get Services.settings).Read())) then invalidOp "Stale or read-only workspace catalog"
+        if not(WorkspaceRuntime.beginOperation ws.workspaceId.Value) then invalidOp "Workspace operation already active"
+        try this.restoreWorkspace(ws,strict=true)
+        finally WorkspaceRuntime.endOperation ws.workspaceId.Value
 
     /// Tries the windows an earlier restore did not find again, after their apps have started.
     member this.retry(result:WorkspaceRestoreResult) =
         let saved = result.pending |> List.groupBy fst |> List.map(fun (groupInfo,windows) -> groupInfo,List2(windows |> List.map(fun (_,window) -> window :> Dynamic)))
-        this.restoreInto(result.workspace,List2(saved),result.groups,result.placed)
+        let named = result.ownership |> Option.map(fun id ->
+            this.workspaces.tryFind(fun ws -> ws.workspaceId=Some id) |> Option.defaultWith(fun () -> invalidOp "Stale named restore result"))
+        let layout = result.layoutWorkspace |> Option.map(fun id ->
+            this.workspaces.tryFind(fun ws -> ws.workspaceId=Some id) |> Option.defaultWith(fun () -> invalidOp "Stale layout restore result"))
+        this.restoreInto(result.workspace,List2(saved),result.groups,result.placed,?named=named,?layoutWorkspace=layout)
 
     member this.addWorkspace(ws:Workspace) =
+        if not loading then ws.ensureIdentity()
         ws.cast<IWorkspaceNode>().removed.Add <| fun() -> this.onWorkspaceRemoved(ws)
         _workspaces.Add(ws)
         this.saveSettings()
@@ -687,14 +994,24 @@ type WorkspaceModel() as this =
         if not loading then workspaceAddedEvt.Trigger(ws)
          
     /// `added` is told the workspace once it is saved.
-    member this.create(?added:Workspace -> unit) =
+    member this.create(?added:Workspace -> unit, ?groups:int list, ?name:string) =
         if not readOnly && not creating then
             creating <- true
             try
-                this.createWorkspace(false,fun ws ->
+                this.createWorkspace(false,true,(groups |> Option.map Set.ofList),fun ws ->
                     creating <- false
                     if not readOnly then
+                        name |> Option.iter(fun value -> if String.IsNullOrWhiteSpace value then invalidArg "name" "Workspace name required" else ws.name <- value.Trim())
                         this.addWorkspace(ws)
+                        this.confirmCatalog()
+                        for item in ws.groups.list do
+                            let group = item :?> WorkspaceGroup
+                            for item in group.windows.list do
+                                let slot = item :?> WorkspaceWindow
+                                WorkspaceRuntime.stamp slot.capturedHwnd |> Option.iter(fun observation ->
+                                    if WorkspaceRuntime.claim({workspace=ws.workspaceId.Value;slot=slot.slotId.Value},group.groupId.Value,observation) then
+                                        Services.desktop.groups.list |> List.tryFind(fun live -> live.windows.list |> List.contains slot.capturedHwnd)
+                                        |> Option.iter(fun live -> WorkspaceRuntime.registry.Reserve((live :?> GroupInfo).group.groupToken,ws.workspaceId.Value,group.groupId.Value)))
                         this.markUsed ws
                         added |> Option.iter(fun f -> f ws))
             with _ ->
@@ -725,6 +1042,385 @@ type WorkspaceModel() as this =
             this.markUsed ws
             this.restoreWorkspace ws)
 
+    member private this.named(name:string) : Workspace =
+        let matches = this.workspaces.list |> List.filter(fun ws ->
+            ws.name=name || (ws.workspaceId |> Option.exists(fun (WorkspaceId id) -> String.Equals(id.ToString("D"),name,StringComparison.OrdinalIgnoreCase))))
+        match matches with [ws] when ws.workspaceId.IsSome -> ws | _ -> invalidArg "name" "Workspace name must identify exactly one named workspace"
+
+    member private this.confirmCatalog() : unit =
+        match Services.settings with
+        | :? IWorkspaceCatalogSettings as settings when settings.flushWorkspace() -> ()
+        | _ -> invalidOp "Confirmed durable settings required"
+
+    member this.slotContext(slotId:SlotId) =
+        this.workspaces.list |> List.pick(fun ws ->
+            ws.groups.list |> List.tryPick(fun item ->
+                let group = item :?> WorkspaceGroup
+                group.windows.list |> List.tryPick(fun item ->
+                    let slot = item :?> WorkspaceWindow
+                    if slot.slotId=Some slotId then Some(ws,group,slot) else None)))
+
+    member this.setLaunchTarget(slotId:SlotId,executable:string,title:string,target:WorkspaceLaunchTarget) =
+        let ws,_,slot = this.slotContext slotId
+        if readOnly || WorkspaceRuntime.operationActive ws.workspaceId.Value then invalidOp "Workspace is unavailable for editing"
+        if not(Path.IsPathRooted executable) || String.IsNullOrWhiteSpace title then invalidArg "target" "Executable path and expected title required"
+        WorkspaceTargets.absolutePath executable |> ignore
+        if target.workingDirectory<>"" then WorkspaceTargets.absolutePath target.workingDirectory |> ignore
+        WorkspaceTargets.validate target
+        if not suppliedLaunchAdapter then WorkspaceTargets.validateProgram executable target
+        slot.processPath <- executable
+        slot.title <- title
+        slot.launchTarget <- Some target
+        this.saveSettings()
+        this.confirmCatalog()
+
+    /// Explicit observations from the picker, not captions, authorize addition of new slots.
+    member this.addSlotsNamed(name:string,groupId:GroupId option,selected:WorkspaceWindowInstance list) =
+        let ws = this.named name
+        if readOnly || WorkspaceRuntime.operationActive ws.workspaceId.Value then invalidOp "Workspace is unavailable for editing"
+        if selected.IsEmpty || (selected |> List.map(fun value -> value.hwnd) |> List.distinct).Length<>selected.Length then invalidArg "selected" "Select distinct application windows"
+        let available = Set.ofList(candidates())
+        for window in selected do
+            if not(available.Contains window.hwnd) || WorkspaceRuntime.observe window.hwnd<>Some window ||
+               (WorkspaceRuntime.registry.Owner window.hwnd).IsSome || WorkspaceRuntime.unresolved window.hwnd then invalidOp "Selected window is unavailable or already assigned"
+        this.confirmCatalog()
+        let destination =
+            match groupId with
+            | Some id -> ws.groups.list |> List.map(fun item -> item :?> WorkspaceGroup) |> List.find(fun group -> group.groupId=Some id)
+            | None -> WorkspaceGroup(name="Group "+string(ws.groups.count+1),placement=(os.windowFromHwnd selected.Head.hwnd).placement)
+        let highest = destination.windows.list |> List.fold(fun value item -> max value (item :?> WorkspaceWindow).zorder) -1
+        if int64 highest + int64 selected.Length > int64 Int32.MaxValue then invalidOp "No remaining window order values in this group"
+        let added = selected |> List.mapi(fun index observed ->
+            let window = os.windowFromHwnd observed.hwnd
+            let slot = WorkspaceWindow(name=window.pid.exeName,title=window.text,processPath=window.pid.processPath,
+                                       matchType=WorkspaceWindowTitleMatchType.ExactMatch,zorder=highest+1+index)
+            slot.ensureIdentity()
+            destination.addWindow slot
+            slot,observed)
+        destination.ensureIdentity()
+        if groupId.IsNone then ws.addGroup destination
+        this.saveSettings()
+        this.confirmCatalog()
+        for slot,window in added do
+            if not(WorkspaceRuntime.claim({workspace=ws.workspaceId.Value;slot=slot.slotId.Value},destination.groupId.Value,window)) then
+                invalidOp "Slot saved but live membership could not be confirmed"
+        let (WorkspaceId id) = ws.workspaceId.Value
+        this.restoreOwnedNamed(id.ToString("D"))
+
+    /// Explicit user selection; never infer ownership from a title or executable.
+    member this.bindNamed(name:string,slotId:SlotId,hwnd:IntPtr,?expected:WorkspaceWindowInstance) =
+        let ws = this.named name
+        if readOnly || catalogRevision<>Some(WorkspaceDocument.fingerprint((WorkspaceCatalogAccess.get Services.settings).Read())) then invalidOp "Stale or read-only workspace catalog"
+        if not(candidates() |> List.contains hwnd) then invalidArg "hwnd" "Select an application window"
+        if WorkspaceRuntime.operationActive ws.workspaceId.Value then invalidOp "Workspace operation already active"
+        let group = ws.groups.list |> List.map(fun item -> item :?> WorkspaceGroup)
+                    |> List.find(fun group -> group.windows.list |> List.exists(fun item -> (item :?> WorkspaceWindow).slotId=Some slotId))
+        this.confirmCatalog()
+        if expected |> Option.exists(fun value -> WorkspaceRuntime.observe hwnd<>Some value) then invalidOp "Selected window changed"
+        match WorkspaceRuntime.stamp hwnd with
+        | Some observation when WorkspaceRuntime.claim({workspace=ws.workspaceId.Value;slot=slotId},group.groupId.Value,observation) -> ()
+        | _ -> invalidOp "Window or slot already belongs to another workspace"
+
+    /// Update only live, owned slots. Closed definitions and their raw JSON/split references remain intact.
+    member this.mergeNamed(name:string) =
+        if readOnly then invalidOp "Workspace catalog is read-only"
+        let ws = this.named name
+        if not(WorkspaceRuntime.beginOperation ws.workspaceId.Value) then invalidOp "Workspace operation already active"
+        try
+            let updates=ResizeArray<unit -> unit>()
+            let readCurrent (claim:WorkspaceMembership) read =
+                let current() = WorkspaceRuntime.observe claim.window.hwnd=Some claim.window && WorkspaceRuntime.registry.Owner claim.window.hwnd=Some claim
+                if not(current()) then invalidOp "Workspace membership changed during merge"
+                let value=read (os.windowFromHwnd claim.window.hwnd)
+                if not(current()) then invalidOp "Workspace membership changed during merge"
+                value
+            for item in ws.groups.list do
+                let group = item :?> WorkspaceGroup
+                let live = WorkspaceRuntime.registry.Snapshot ws.workspaceId.Value |> List.filter(fun claim -> claim.group=group.groupId.Value)
+                for item in group.windows.list do
+                    let slot = item :?> WorkspaceWindow
+                    live |> List.tryFind(fun claim -> claim.slot.slot=slot.slotId.Value) |> Option.iter(fun claim ->
+                        if slot.launchTarget.IsNone then
+                            let title,path=readCurrent claim (fun window -> window.text,window.pid.processPath)
+                            updates.Add(fun () -> slot.title<-title;slot.processPath<-path))
+                live |> List.tryHead |> Option.iter(fun claim ->
+                    let placement=readCurrent claim (fun window -> window.placement)
+                    updates.Add(fun () -> group.placement<-placement))
+            for update in updates do update()
+            this.saveSettings()
+            this.confirmCatalog()
+        finally WorkspaceRuntime.endOperation ws.workspaceId.Value
+
+    /// A persisted checkpoint and one operation lock cover the entire close/open transaction.
+    member this.runNamed(name:string,operation:string,complete:WorkspaceRestoreResult -> unit) =
+        this.runWorkspace(this.named name,operation,complete)
+
+    member this.openById(id:WorkspaceId,complete:WorkspaceRestoreResult -> unit) =
+        match this.workspaces.list |> List.filter(fun ws -> ws.workspaceId=Some id) with
+        | [ws] -> this.runWorkspace(ws,"open",complete)
+        | _ -> invalidOp "Shortcut workspace identity is missing or ambiguous"
+
+    member private this.runWorkspace(ws:Workspace,operation:string,complete:WorkspaceRestoreResult -> unit) =
+        if not(List.contains operation ["open";"close";"restart"]) then invalidArg "operation" "Unknown workspace operation"
+        if readOnly then invalidOp "Workspace catalog is read-only"
+        let workspace = ws.workspaceId.Value
+        if not(WorkspaceRuntime.beginOperation workspace) then invalidOp "Workspace operation already active"
+        let mutable finished = false
+        let mutable suspended = false
+        let operationReceipts = HashSet<SlotId>()
+        let cleanup() =
+            for slot in operationReceipts do
+                receipts.Remove slot |> ignore
+                launchProfiles.Remove slot |> ignore
+            WorkspaceRuntime.endOperation workspace
+            if suspended then
+                suspended <- false
+                Services.program.resumeTabMonitoring()
+        let mutable latest = WorkspaceRestoreResult.Of(ws.name,0,[],[])
+        let finish (result:WorkspaceRestoreResult) =
+            if not finished then
+                finished <- true
+                cleanup()
+                complete result
+        let stable() =
+            let current = (WorkspaceCatalogAccess.get Services.settings).Read() |> WorkspaceDocument.fingerprint
+            catalogRevision=Some current
+        let slots = ws.groups.list |> List.collect(fun item -> (item :?> WorkspaceGroup).windows.list |> List.map(fun item -> item :?> WorkspaceWindow))
+        let validateTarget (slot:WorkspaceWindow) =
+            let target = slot.launchTarget |> Option.defaultWith(fun () -> invalidOp "Specific launch target required before restart")
+            WorkspaceTargets.absolutePath slot.processPath |> ignore
+            if target.workingDirectory<>"" then WorkspaceTargets.absolutePath target.workingDirectory |> ignore
+            WorkspaceTargets.validate target
+            if not suppliedLaunchAdapter then WorkspaceTargets.validateProgram slot.processPath target
+            if String.IsNullOrWhiteSpace slot.title || not(Path.IsPathRooted slot.processPath) || not(File.Exists slot.processPath) then invalidOp "Specific launch executable/title unavailable"
+            if target.workingDirectory<>"" && not(Directory.Exists target.workingDirectory) then invalidOp "Launch working directory unavailable"
+            match WorkspaceTargets.codexThreadId target with
+            | Some _ ->
+                let configuredImage=Bemo.Win32.WorkspaceProfilePath.ResolveFile slot.processPath
+                let relevant = WorkspaceRuntime.currentCandidates WorkspaceRuntime.observe (candidates()) |> List.filter(fun (hwnd,_) ->
+                    try
+                        let image=(os.windowFromHwnd(hwnd).pid.processPath)
+                        String.Equals(Bemo.Win32.WorkspaceProfilePath.ResolveFile image,configuredImage,StringComparison.OrdinalIgnoreCase) || codexWindowImage image
+                    with error -> raise(InvalidOperationException("Cannot verify a possible Codex desktop window",error)))
+                let ownedByThisWorkspace = relevant |> List.forall(fun (hwnd,_) ->
+                    WorkspaceRuntime.registry.Owner hwnd |> Option.exists(fun claim -> claim.slot.workspace=workspace))
+                if not relevant.IsEmpty && not(operation="restart" && ownedByThisWorkspace) then
+                    invalidOp "Codex thread open is blocked while another Codex window could be reused"
+            | None -> ()
+            match WorkspaceTargets.isolatedProfile target with
+            | None -> ()
+            | Some profile ->
+                let physical = Bemo.Win32.WorkspaceProfilePath.ObserveDirectory profile
+                let same candidate = physical.SameAs(Bemo.Win32.WorkspaceProfilePath.ObserveDirectory candidate)
+                for other in this.workspaces.list do
+                    if other.workspaceId<>ws.workspaceId then
+                        for item in other.groups.list do
+                            for item in (item :?> WorkspaceGroup).windows.list do
+                                let otherSlot = item :?> WorkspaceWindow
+                                if otherSlot.launchTarget |> Option.bind WorkspaceTargets.isolatedProfile |> Option.exists same then
+                                    invalidOp "The isolated profile is shared by another named workspace"
+                let executable = Bemo.Win32.WorkspaceProfilePath.ResolveFile slot.processPath
+                let current = WorkspaceRuntime.currentCandidates WorkspaceRuntime.observe (candidates())
+                for hwnd,before in current do
+                    let owner = WorkspaceRuntime.registry.Owner hwnd
+                    if not(owner |> Option.exists(fun claim -> claim.slot.workspace=workspace)) then
+                        let mutable pid=0
+                        let mutable relation="unknown-image"
+                        let mutable readState="not-read"
+                        let mutable reason="candidate-identity-unavailable"
+                        let block value = reason<-value; invalidOp value
+                        try
+                            pid<-before.pid
+                            let candidate = os.windowFromHwnd hwnd
+                            let image=candidate.pid.processImage
+                            readState<-image.Status
+                            if isNull image.Image then block "candidate-image-unavailable"
+                            if image.ProcessStartedUtcTicks<>before.processStarted then block "candidate-image-changed"
+                            let candidateExecutable = Bemo.Win32.WorkspaceProfilePath.ResolveFile image.LookupPath
+                            let sameFile=String.Equals(executable,candidateExecutable,StringComparison.OrdinalIgnoreCase)
+                            let related=WorkspaceTargets.mayShareProfile slot.processPath image.LookupPath sameFile
+                            relation<-if sameFile then "same-image" elif related then "related-family" else "different-image-unconfirmed-context"
+                            let args =
+                                match suppliedIdentityArguments,readProfileContext with
+                                | Some read,None -> readState<-"injected";read hwnd
+                                | _ ->
+                                    let observed=match readProfileContext with Some read -> read hwnd | None -> ProcessCommandLine.ReadObserved pid
+                                    readState<-observed.Status
+                                    if observed.CommandLine<>null && observed.ProcessStartedUtcTicks<>before.processStarted then block "process-identity-changed"
+                                    if owner.IsNone && not related && observed.Status="provider-command-unavailable" &&
+                                       ProcessCommandLine.ConfirmsImageOnly(pid,before.processStarted,image.Image) then
+                                        readState<-"kernel-image-only"
+                                        [image.Image]
+                                    else WorkspaceTargets.arguments observed.CommandLine
+                            if WorkspaceRuntime.observe hwnd<>Some before || Bemo.Win32.WorkspaceProfilePath.ResolveFile image.LookupPath<>candidateExecutable then block "candidate-changed"
+                            reason<-"invalid-profile-context"
+                            let witnessedProfile =
+                                match owner with
+                                | Some claim when args.IsEmpty && readState="provider-command-unavailable" && claim.window=before ->
+                                    match WorkspaceRuntime.registry.Profile claim with
+                                    | Some witness when witness.imageId=candidateExecutable &&
+                                                        witness.directory.IsSameExistingDirectory(Bemo.Win32.WorkspaceProfilePath.ObserveDirectory witness.path) ->
+                                        Some (physical.SameAs witness.directory)
+                                    | _ -> None
+                                | _ -> None
+                            let collision = witnessedProfile |> Option.map Ok |> Option.defaultWith(fun () ->
+                                let evidence = WorkspaceTargets.profileEvidence related args
+                                let evidence =
+                                    if related && WorkspaceTargets.isChromeExecutable slot.processPath && chromePolicyConfigured() then
+                                        Result.Error "chrome-profile-policy-unverifiable"
+                                    else
+                                        match evidence with
+                                        | Result.Error "related-implicit-profile" when WorkspaceTargets.isVsCodeExecutable image.LookupPath ->
+                                            let environment = readProcessEnvironment pid
+                                            readState<-readState+"+"+environment.Status
+                                            match WorkspaceTargets.implicitVsCodeProfile image.LookupPath environment with
+                                            | Result.Ok path when environment.ProcessStartedUtcTicks<>before.processStarted -> Result.Error "process-identity-changed"
+                                            | result -> result |> Result.map Some
+                                        | Result.Error "related-implicit-profile" when WorkspaceTargets.isChromeExecutable image.LookupPath ->
+                                            let environment = readProcessEnvironment pid
+                                            readState<-readState+"+"+environment.Status
+                                            match WorkspaceTargets.implicitChromeProfile false image.LookupPath environment with
+                                            | Result.Ok path when environment.ProcessStartedUtcTicks<>before.processStarted -> Result.Error "process-identity-changed"
+                                            | result -> result |> Result.map Some
+                                        | other -> other
+                                evidence |> Result.map (Option.exists same))
+                            match collision with
+                            | Result.Error why -> block why
+                            | Result.Ok true -> block "shared-profile"
+                            | Result.Ok _ -> ()
+                        with _ ->
+                            let diagnostic=sprintf "Profile preflight blocked: hwnd=0x%X pid=%d relation=%s read=%s reason=%s" (hwnd.ToInt64()) pid relation readState reason
+                            DebugLog.write diagnostic
+                            invalidOp diagnostic
+
+        let mutable prepared = false
+        let checkpoint phase =
+            let root = Services.settings.root
+            let checkpoints = match root.["workspaceRuntimeCheckpoints"] with
+                              | null -> JObject()
+                              | :? JObject as value -> value
+                              | _ -> invalidOp "Invalid workspace checkpoint store"
+            let value = JObject()
+            value.setString("operation",operation)
+            value.setString("phase",phase)
+            value.["workspace"] <- ws.serialize()
+            let (WorkspaceId id) = workspace
+            checkpoints.[id.ToString("D")] <- value
+            root.["workspaceRuntimeCheckpoints"] <- checkpoints
+            Services.settings.root <- root
+            match Services.settings with
+            | :? IWorkspaceCatalogSettings as settings when settings.flushWorkspace() -> prepared <- phase="prepared"
+            | _ -> invalidOp "Workspace checkpoint requires confirmed durable settings"
+        let failureDetail message =
+            try
+                if prepared && stable() then checkpoint "incomplete"
+                message
+            with error -> message+"; "+error.Message
+        let fail message = finish {latest with failed=latest.failed@[(ws.name,failureDetail message)]}
+        let startOpen() =
+            latest <- this.restoreWorkspace(ws,strict=true)
+            let pending = latest.pending |> List.map snd
+            // Complete preflight before any singleton application can be contacted.
+            if (pending |> List.filter(fun slot -> slot.launchTarget |> Option.bind WorkspaceTargets.codexThreadId |> Option.isSome)).Length>1 then
+                invalidOp "More than one missing Codex thread cannot be opened without explicit window targeting"
+            pending |> List.iter validateTarget
+            for slot in pending do
+                try
+                    if not(stable()) then invalidOp "Workspace changed before launch"
+                    validateTarget slot
+                    let before = candidates() |> List.map(fun hwnd -> hwnd,WorkspaceRuntime.observe hwnd)
+                    let profile = slot.launchTarget |> Option.bind WorkspaceTargets.isolatedProfile |> Option.map(fun path ->
+                        {path=path;directory=Bemo.Win32.WorkspaceProfilePath.ObserveDirectory path;imageId=Bemo.Win32.WorkspaceProfilePath.ResolveFile slot.processPath})
+                    let rawReceipt = launchSlot slot
+                    match rawReceipt with
+                    | WindowLaunch observed when observed.hwnd=IntPtr.Zero || observed.pid<=0 || observed.processStarted<=0L || observed.generation<=0L -> invalidOp "Launch adapter returned an invalid window observation"
+                    | WindowLaunch observed when before |> List.exists(fun (hwnd,_) -> hwnd=observed.hwnd) -> invalidOp "Launch adapter returned a pre-existing window"
+                    | ProcessLaunch(pid,started) when before |> List.exists(fun (_,window) -> window |> Option.exists(fun window -> window.pid=pid && window.processStarted=started)) -> invalidOp "Launch reused a pre-existing process"
+                    | ProcessLaunch(pid,started) when pid<=0 || started<=0L -> invalidOp "Invalid launch process observation"
+                    | ProfileProcessLaunch _ -> invalidOp "Profile-family receipts are created only by the verified Chrome adapter"
+                    | TerminalLaunch title when not(WorkspaceTargets.isTerminalLauncher slot.processPath) || String.IsNullOrWhiteSpace title -> invalidOp "Invalid Windows Terminal launch receipt"
+                    | TerminalWindowLaunch _ -> invalidOp "Terminal window receipts are created only by the verified Windows Terminal adapter"
+                    | CodexThreadRequest thread when WorkspaceTargets.codexThreadId slot.launchTarget.Value<>Some thread -> invalidOp "Invalid Codex thread launch receipt"
+                    | CodexThreadLaunch _ -> invalidOp "Codex thread window receipts are created only by the verified deep-link adapter"
+                    | _ ->
+                        let receipt =
+                            match rawReceipt with
+                            | ProcessLaunch(_,started) when WorkspaceTargets.isChromeExecutable slot.processPath ->
+                                ProfileProcessLaunch(started,before |> List.choose snd)
+                            | TerminalLaunch title -> TerminalWindowLaunch(before |> List.choose snd,title)
+                            | CodexThreadRequest thread -> CodexThreadLaunch(before |> List.choose snd,thread)
+                            | other -> other
+                        let id = slot.slotId.Value
+                        receipts.[id] <- receipt
+                        operationReceipts.Add id |> ignore
+                        profile |> Option.iter(fun witness -> launchProfiles.[id] <- witness)
+                with error -> latest <- {latest with failed=latest.failed@[(slot.name,error.Message)]}
+            let deadline = now().AddSeconds 15.0
+            schedule(fun () ->
+                if finished then true else
+                try
+                    if not(stable()) then fail "Workspace changed during open"; true
+                    else
+                        let next = this.retry latest
+                        latest <- latest.Then(next,[])
+                        if latest.pending.IsEmpty || now()>=deadline then
+                            checkpoint (if latest.pending.IsEmpty && latest.failed.IsEmpty then "completed" else "incomplete")
+                            finish latest
+                            true
+                        else false
+                with error -> fail error.Message; true)
+        try
+            if not(stable()) then invalidOp "Workspace changed; reload before operating"
+            if operation="restart" then
+                // Validate every desired slot before closing even one window.
+                if (slots |> List.filter(fun slot -> slot.launchTarget |> Option.bind WorkspaceTargets.codexThreadId |> Option.isSome)).Length>1 then
+                    invalidOp "More than one Codex thread cannot be restarted without explicit window targeting"
+                slots |> List.iter(fun slot ->
+                    validateTarget slot
+                    if not(WorkspaceTargets.automaticTarget slot.processPath slot.launchTarget.Value) then invalidOp "Restart needs a verified per-window adapter; configure or bind the opened window explicitly")
+            checkpoint "prepared"
+            Services.program.suspendTabMonitoring()
+            suspended <- true
+            if operation="open" then startOpen()
+            else
+                let unresolved = ResizeArray<Dynamic>()
+                let saved = ws.children.map(fun group -> group,(group?windows : List2<Dynamic>))
+                this.resolveOwned(ws,saved,unresolved.Add) |> ignore
+                let pending = saved.list |> List.collect(fun (group,windows) -> windows.list |> List.choose(fun item ->
+                    if unresolved.Contains item then Some(group,item :?> WorkspaceWindow) else None))
+                latest <- {latest with ownership=Some workspace;pending=pending;missing=pending |> List.map(fun (_,slot) -> WorkspaceRestore.describe slot)}
+                let live = WorkspaceRuntime.registry.Snapshot workspace
+                let closing = WorkspaceCloseCheckpoint(live,WorkspaceRuntime.observe,requestClose,now().AddSeconds 15.0)
+                closing.Begin()
+                schedule(fun () ->
+                    if finished then true else
+                    try
+                        if not(stable()) then fail "Workspace changed during close"; true
+                        else
+                            match closing.Poll(now()) with
+                            | None -> false
+                            | Some false -> checkpoint "aborted"; fail ("Close cancelled, blocked or observation changed; no relaunch; "+closing.Detail); true
+                            | Some true ->
+                                for claim in live do WorkspaceRuntime.registry.Release claim |> ignore
+                                if operation="close" && not latest.pending.IsEmpty &&
+                                   (WorkspaceRuntime.registry.Snapshot workspace).IsEmpty &&
+                                   not(recoveryInventory() |> List.exists WorkspaceRuntime.unresolved) then
+                                    // Closed definitions are retained in the catalog; they require no close request.
+                                    latest <- {latest with pending=[];missing=[]}
+                                checkpoint (if latest.pending.IsEmpty then "closed" else "incomplete")
+                                if operation="restart" then
+                                    checkpoint "prepared"
+                                    startOpen()
+                                else finish latest
+                                true
+                    with error -> fail error.Message; true)
+        with error ->
+            if finished then reraise()
+            let detail = failureDetail error.Message
+            finished <- true
+            cleanup()
+            if detail=error.Message then reraise() else raise(InvalidOperationException(detail,error))
+
     /// The windows as they are now, kept on their own as the session: written as the groups
     /// change and brought back at the next start after a sign-in, when no window is left from
     /// the last run. Apart from the saved workspaces, which are the user's.
@@ -741,10 +1437,10 @@ type WorkspaceModel() as this =
     static member sameJson (saved:JToken) (current:JToken) =
         not (isNull saved) && saved.ToString(Formatting.None)=current.ToString(Formatting.None)
 
-    member this.saveSession() = this.createWorkspace(false,this.writeSession)
+    member this.saveSession() = this.createWorkspace(false,false,None,this.writeSession)
 
     /// Written at once from the layouts last read, for an exit that cannot wait on the groups.
-    member this.saveSessionNow() = this.createWorkspace(true,this.writeSession)
+    member this.saveSessionNow() = this.createWorkspace(true,false,None,this.writeSession)
 
     member this.loadSession() =
         match Services.settings.root.["session"] with
@@ -810,25 +1506,35 @@ type WorkspaceModel() as this =
 
     member this.loadSettings() =
         let root = Services.settings.root
-        let workspaces,warnings,unsupported = WorkspaceData.read root
-        readOnly <- unsupported
+        let mutable migrationError = None
+        let prepared =
+            try
+                let value = (WorkspaceCatalogAccess.get Services.settings).Read()
+                catalogRevision <- Some(WorkspaceDocument.fingerprint value)
+                value
+            with error -> migrationError <- Some error.Message; root
+        let workspaces,warnings,unsupported = WorkspaceData.read prepared
+        let warnings = warnings @ (migrationError |> Option.toList)
+        readOnly <- unsupported || migrationError.IsSome
         recovery <- if warnings.IsEmpty || isNull root.["workspaces"] then None else Some(root.["workspaces"].DeepClone())
         loading <- true
         try
             _workspaces.Clear()
             workspaces |> List.iter(fun json -> this.addWorkspace(Workspace.deserialize(json)))
         finally loading <- false
+        if not readOnly then this.synchronizeMembership()
         if not warnings.IsEmpty then
             Alert.show AlertKind.Warning (tr Strings.Workspaces.dataWarnings) (String.concat "\n" (warnings |> List.truncate 8))
 
     member this.saveSettings() =
         if not loading && not readOnly then
-            let root = Services.settings.root
-            let workspaceObjs = this.workspaces.map(fun ws -> ws.serialize())
-            root.setObjectArray("workspaces",workspaceObjs)
-            root.setInt32("workspaceSchemaVersion",WorkspaceData.version)
-            recovery |> Option.iter(fun data -> root.["workspaceRecovery"] <- data.DeepClone())
-            Services.settings.root <- root
+            let catalog = WorkspaceCatalogAccess.get Services.settings
+            let expected = catalogRevision |> Option.defaultWith(fun () -> WorkspaceDocument.fingerprint(catalog.Read()))
+            for ws in this.workspaces.list do ws.ensureIdentity()
+            let ticket = catalog.Save(expected,this.workspaces.map(fun ws -> ws.serialize()).list)
+            lastSave <- Some ticket
+            catalogRevision <- Some ticket.Revision
+            this.synchronizeMembership()
             savedEvt.Trigger this
 
 

@@ -7,7 +7,8 @@ open Bemo.Json
 type SavedSplit = { parked: bool; frame: Rect; panes: (int * SavedPane) list }
 
 module WorkspaceData =
-    let version = 3
+    let version = 4
+    let sessionVersion = 3
     /// Drops an entry that is harmless rather than damaged, without a warning.
     exception private SkipEntry
     let number (obj:JObject) key fallback =
@@ -163,7 +164,7 @@ module WorkspaceData =
                             JProperty("ratios",JArray(pane.ratios |> List.map box)),JProperty("focused",pane.focused)) :> obj))))
 
     /// Validate each entry independently. Callers retain the original JSON if anything is rejected.
-    let read (root:JObject) =
+    let readLegacy (root:JObject) =
         let warnings = ResizeArray<string>()
         let collect context (token:JToken) convert =
             match token with
@@ -226,15 +227,32 @@ module WorkspaceData =
             obj
         try
             let schema = number root "workspaceSchemaVersion" 1
-            if schema<1 || schema>version then [],[tr Strings.Workspaces.unsupportedVersion],true
+            if schema<1 || schema>sessionVersion then [],[tr Strings.Workspaces.unsupportedVersion],true
             else
                 let result = collect "Workspace" root.["workspaces"] workspace
                 result,List.ofSeq warnings,false
         with ex -> [],[ex.Message],true
 
-    /// One workspace kept on its own, the session, checked as the saved list is.
+    let private readChecked (root:JObject) =
+        if WorkspaceDocument.schema root<>version then readLegacy root
+        else
+            try
+                let checkedRoot = WorkspaceDocument.prepare Guid.NewGuid root
+                for workspace in WorkspaceDocument.objects checkedRoot "workspaces" do
+                    for group in WorkspaceDocument.objects workspace "groups" do
+                        if not ((WorkspaceDocument.objects group "windows").IsEmpty) then
+                            placement (group.["placement"] :?> JObject) |> ignore
+                            match group.["tabLayout"] with :? JObject as layout -> tabLayout layout |> ignore | null -> () | _ -> invalidOp "Invalid tab layout"
+                            match group.["split"] with :? JObject as saved -> split saved |> ignore | null -> () | _ -> invalidOp "Invalid split"
+                WorkspaceDocument.objects checkedRoot "workspaces",[],false
+            with error -> [],[error.Message],true
+
+    let read root =
+        try readChecked root with error -> [],[error.Message],true
+
+    /// The automatic session remains v3, regardless of the named catalog's schema.
     let readOne (obj:JObject) =
-        let root = JObject(JProperty("workspaceSchemaVersion",version),JProperty("workspaces",JArray(obj.DeepClone())))
-        match read root with
+        let root = JObject(JProperty("workspaceSchemaVersion",sessionVersion),JProperty("workspaces",JArray(obj.DeepClone())))
+        match readLegacy root with
         | [workspace],_,false -> Some workspace
         | _ -> None

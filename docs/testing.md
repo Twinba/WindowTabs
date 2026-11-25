@@ -140,7 +140,7 @@ for run evidence, activation requirements and remaining limitations.
 | Release packaging | Isolated assembly smoke; desktop E2E startup, exit and restart | UI-driven settings edits and import-triggered restart |
 | Window grouping | GroupLifecycle plus desktop E2E drag/focus on foreign helper HWNDs | Third-party application scenarios, drag-out and cancellation |
 | Split view | SplitView pure model: geometry, commands, parking, placement plans; GroupOperations native pair placement | Drag transactions, native resize reconciliation, third-party applications |
-| Frequent tab switching | Desktop E2E clicks, numeric and next/previous shortcuts, maximized/closed tabs; deterministic stale-focus and Ctrl snapshot checks | Mixed-monitor switching, minimize/restore, prolonged soak |
+| Frequent tab switching | Desktop E2E clicks, numeric and next/previous shortcuts, maximized/closed tabs; deterministic stale-focus and Ctrl snapshot checks; DWM app cloaking distinguished from shell virtual-desktop cloaking | Mixed-monitor switching, minimize/restore, prolonged soak |
 | Command palette | CommandPalette: every command with a tab in front and with none, every action chosen, searched for in each language and given a key, and the palette driven | Real key presses through the global hotkeys, command lines against a running copy |
 | Long-running desktop | Short resource-cycle tests | Multi-hour soak, sleep/resume, Explorer restart |
 
@@ -151,6 +151,12 @@ for pure core logic and 90% changed-line coverage, with reviewed exceptions.
 Neither percentage proves correctness. Each fixed defect should get a reproducing
 regression assertion. Real desktop E2E should use isolated test accounts/settings
 and deterministic helper windows before adding third-party application scenarios.
+
+`TaskbarPreview` verifies bitmap ownership and composition without calling native
+`PrintWindow` synchronously: that API can wait indefinitely inside user32. The
+separate `PrintWindowProbe` owns its foreign fixture process and remains the
+explicit native timing diagnostic; a timeout there is reported as a diagnostic
+failure rather than freezing another suite's STA.
 
 ## Teardown investigation (2026-09-30)
 

@@ -451,7 +451,7 @@ type Program(lifetime:LifetimeScope, ?settings:Settings) as this =
     member private this.restoreSessionAtStart() =
         let mode = this.sessionMode
         // A workspace asked for on the command line takes the session's place.
-        let workspaceAsked = match startupRequest with Some(RestoreWorkspace _) -> true | _ -> false
+        let workspaceAsked = match startupRequest with Some(RestoreWorkspace _) | Some(OperateWorkspace _) | Some(OpenWorkspaceId _) -> true | _ -> false
         DebugLog.writef "Started, pid %d; session restore: mode %s, group tokens seen %b, workspace asked %b"
             (Diagnostics.Process.GetCurrentProcess().Id) mode tokensSeen workspaceAsked
         if mode="Off" || tokensSeen || workspaceAsked then sessionReady <- true
@@ -715,7 +715,7 @@ type Program(lifetime:LifetimeScope, ?settings:Settings) as this =
             sessionMembers.[group.hwnd] <- members
             sessionSoon.Request()
         match group with
-        | :? GroupInfo as info when info.group.isManual || remembered |> List.exists(fun saved -> saved.id=info.group.groupToken) ->
+        | :? GroupInfo as info when info.group.isManual || ((info :> IGroup).windows.list |> List.exists(fun hwnd -> (WorkspaceRuntime.registry.Owner hwnd).IsSome)) || (remembered |> List.exists(fun saved -> saved.id=info.group.groupToken)) ->
             rememberSoon.Request()
         | _ -> ()
 
@@ -832,7 +832,7 @@ type Program(lifetime:LifetimeScope, ?settings:Settings) as this =
 
     /// Made by hand, or restored from groups made by hand: never merged or taken apart unasked.
     member private this.isHandMade(info:GroupInfo) =
-        info.group.isManual || remembered |> List.exists(fun saved -> saved.id=info.group.groupToken)
+        info.group.isManual || ((info :> IGroup).windows.list |> List.exists(fun hwnd -> (WorkspaceRuntime.registry.Owner hwnd).IsSome)) || (remembered |> List.exists(fun saved -> saved.id=info.group.groupToken))
 
     /// Auto-grouping keeps one group of an app on each virtual desktop. Windows that move between
     /// desktops (closing a desktop moves its windows to the next one) can leave two such groups on
@@ -966,6 +966,22 @@ type Program(lifetime:LifetimeScope, ?settings:Settings) as this =
                         match options |> List.tryFind(fun option -> String.Equals(option.label,wanted,StringComparison.CurrentCultureIgnoreCase)) with
                         | Some option -> option.run() |> ignore; Result.Ok ""
                         | None -> Result.Error (tr (Strings.CommandLine.noSuchChoice wanted (options |> List.map(fun option -> option.label))))
+        | OpenWorkspaceId id ->
+            try
+                let model : WorkspaceModel = this.readWorkspaces()
+                model.openById(WorkspaceId id,fun result -> this.noticeRestored result.workspace result)
+                Result.Ok ""
+            with error ->
+                // Explorer-launched links have no console for a rejected ID or preflight.
+                Notice.error (tr Strings.Pages.workspaces) error.Message
+                Result.Error error.Message
+        | OperateWorkspace(operation,name) ->
+            try
+                let model : WorkspaceModel = this.readWorkspaces()
+                if operation="merge" then model.mergeNamed name
+                else model.runNamed(name,operation,fun result -> this.noticeRestored result.workspace result)
+                Result.Ok ""
+            with error -> Result.Error error.Message
         | RestoreWorkspace name ->
             if this.workspaceSummaries() |> List.exists(fun (saved,_) -> saved=name) then this.restoreWorkspaceNamed name; Result.Ok ""
             else Result.Error (tr (Strings.CommandLine.noSuchWorkspace name))
@@ -986,48 +1002,55 @@ type Program(lifetime:LifetimeScope, ?settings:Settings) as this =
             this.tryGroupingRule
             this.tryAutoGroup
             ])
-        handlers.tryPick(fun f -> f(window)).def(None)
+        handlers.tryPick(fun f ->
+            f(window) |> Option.bind(function
+            | Some group when WorkspaceRuntime.canJoin((group :?> GroupInfo).group.groupToken,window.hwnd,group.windows.list) -> Some(Some group)
+            | None -> Some None
+            | _ -> None)).def(None)
 
     member this.addWindowToGroup(window:Window) =
-        let hwnd = window.hwnd
-        let group,isNewGroup = 
-            match this.findGroupForWindow(window) with
-            | Some(group) -> (group, false)
-            | None -> (Services.desktop.createGroup(Services.settings.getValue("combineIconsInTaskbar").cast<bool>()), true)
-        let isDropped = isDroppedAndAwaitingGrouping.value.contains(hwnd)
-        let restored = this.savedPlacement window
-        groupedThisRun.Add hwnd |> ignore
-        if isNewGroup then restored |> Option.iter(fun token -> (group :?> GroupInfo).group.groupToken <- token)
-        // Made by hand before a restart, it still is, though too few of its titles were kept to
-        // remember it by: auto grouping took new windows into it again. So is one put back from its
-        // record, which a window closed by hand can leave too short to keep.
-        let fromRecord token = remembered |> List.exists(fun saved -> saved.id=token)
-        if isNewGroup && restored |> Option.exists(fun token -> WindowGroupToken.madeByHand hwnd || fromRecord token) then
-            (group :?> GroupInfo).group.isManual <- true
-        // A tab dragged out onto the desktop starts a group by hand.
-        if isNewGroup && isDropped then (group :?> GroupInfo).group.isManual <- true
-        // A restored group is where the window was put, so it does not wait to join another.
-        if isNewGroup && not isDropped && restored.IsNone then
-            (group :?> GroupInfo).awaitsGroupingDesktop <-
-                (VirtualDesktop.groupingDesktopId hwnd).IsNone &&
-                ((this :> IProgram).getAutoGroupingEnabled(window.pid.processPath) ||
-                 this.groupingRule window <> NoGroupingRule)
-        if isNewGroup && not isDropped then
-            match this.groupingRule window with
-            | GroupingTarget target -> (group :?> GroupInfo).ruleGroupId <- Some target
+        if not(WorkspaceRuntime.unresolved window.hwnd) then
+            let hwnd = window.hwnd
+            let group,isNewGroup =
+                match this.findGroupForWindow(window) with
+                | Some(group) -> (group, false)
+                | None -> (Services.desktop.createGroup(Services.settings.getValue("combineIconsInTaskbar").cast<bool>()), true)
+            let isDropped = isDroppedAndAwaitingGrouping.value.contains(hwnd)
+            let restored = this.savedPlacement window
+            groupedThisRun.Add hwnd |> ignore
+            if isNewGroup then restored |> Option.iter(fun token -> (group :?> GroupInfo).group.groupToken <- token)
+            WorkspaceRuntime.registry.Owner(hwnd) |> Option.iter(fun claim ->
+                WorkspaceRuntime.registry.Reserve((group :?> GroupInfo).group.groupToken,claim.slot.workspace,claim.group))
+            // Made by hand before a restart, it still is, though too few of its titles were kept to
+            // remember it by: auto grouping took new windows into it again. So is one put back from its
+            // record, which a window closed by hand can leave too short to keep.
+            let fromRecord token = remembered |> List.exists(fun saved -> saved.id=token)
+            if isNewGroup && restored |> Option.exists(fun token -> WindowGroupToken.madeByHand hwnd || fromRecord token) then
+                (group :?> GroupInfo).group.isManual <- true
+            // A tab dragged out onto the desktop starts a group by hand.
+            if isNewGroup && isDropped then (group :?> GroupInfo).group.isManual <- true
+            // A restored group is where the window was put, so it does not wait to join another.
+            if isNewGroup && not isDropped && restored.IsNone then
+                (group :?> GroupInfo).awaitsGroupingDesktop <-
+                    (VirtualDesktop.groupingDesktopId hwnd).IsNone &&
+                    ((this :> IProgram).getAutoGroupingEnabled(window.pid.processPath) ||
+                     this.groupingRule window <> NoGroupingRule)
+            if isNewGroup && not isDropped then
+                match this.groupingRule window with
+                | GroupingTarget target -> (group :?> GroupInfo).ruleGroupId <- Some target
+                | _ -> ()
+            //need to add this now so we don't end up creating another group for it while waiting for the WgnWindowAdded notification
+            isDroppedAndAwaitingGrouping.map(fun s -> s.remove hwnd)
+            let withDelay = not isDropped && isNewGroup && delayTabExeNames.contains(window.pid.exeName)
+            group.addWindow(hwnd, withDelay)
+            match newTabAnchors.TryGetValue hwnd with
+            | true,anchor ->
+                newTabAnchors.Remove hwnd |> ignore
+                group.run(PlaceTabAfter(hwnd,anchor))
             | _ -> ()
-        //need to add this now so we don't end up creating another group for it while waiting for the WgnWindowAdded notification
-        isDroppedAndAwaitingGrouping.map(fun s -> s.remove hwnd)
-        let withDelay = not isDropped && isNewGroup && delayTabExeNames.contains(window.pid.exeName)
-        group.addWindow(hwnd, withDelay)
-        match newTabAnchors.TryGetValue hwnd with
-        | true,anchor ->
-            newTabAnchors.Remove hwnd |> ignore
-            group.run(PlaceTabAfter(hwnd,anchor))
-        | _ -> ()
-        if restored.IsNone && not isDropped && RememberedGroups.hasApp remembered (AppIdentity.key (this.appKey hwnd)) then
-            settling.[hwnd] <- (DateTime.UtcNow,group :?> GroupInfo)
-            if initialDiscoveryComplete then settleTimer.Start()
+            if restored.IsNone && not isDropped && RememberedGroups.hasApp remembered (AppIdentity.key (this.appKey hwnd)) then
+                settling.[hwnd] <- (DateTime.UtcNow,group :?> GroupInfo)
+                if initialDiscoveryComplete then settleTimer.Start()
 
     member this.receive message =
         match message with
@@ -1720,6 +1743,9 @@ type Program(lifetime:LifetimeScope, ?settings:Settings) as this =
         // Not dispatched: it builds its drop-down on the group thread that opens it.
         Services.register(SplitPanePicker() :> ISplitPanePicker)
         SettingsAlert.install()
+        // Recover catalog-authorized native memberships before discovery can group windows.
+        try WorkspaceModel().loadSettings()
+        with error -> DebugLog.writef "Workspace ownership recovery unavailable: %s" error.Message
         plugins.iter(fun plugin ->
             match plugin with
             | :? IDisposable as resource -> lifetime.Own(resource) |> ignore
@@ -1789,12 +1815,17 @@ module Bootstrap =
             // A restart (after importing settings) waits for the previous instance to exit.
             let wait = if request=Restart then 10000 else 0
             // A command line with something to do goes to the running copy, which stays.
-            let forwarded = match request with RunCommand _ | RestoreWorkspace _ | StartGroup _ -> true | _ -> false
+            let forwarded = match request with RunCommand _ | RestoreWorkspace _ | OperateWorkspace _ | OpenWorkspaceId _ | StartGroup _ -> true | _ -> false
             if forwarded && not (instance.TryAcquire(0)) then
                 match CommandPipe.send CommandPipe.name argv 3000 with
                 | Some(Result.Ok text) -> (if text<>"" then ConsoleOutput.write text); 0
                 | Some(Result.Error text) -> ConsoleOutput.write text; 1
-                | None -> ConsoleOutput.write (tr Strings.CommandLine.notListening); 1
+                | None ->
+                    let message=tr Strings.CommandLine.notListening
+                    match request with
+                    | OpenWorkspaceId _ -> Alert.showSystem AlertKind.Error "WindowTabs" message
+                    | _ -> ConsoleOutput.write message
+                    1
             else
             // Only a copy that does not exit in time is reported as already running.
             let acquired = instance.TryAcquire(wait) || (replaceRequest.Set() && instance.TryAcquire(15000))

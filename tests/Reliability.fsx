@@ -724,20 +724,23 @@ let main() =
                 check (logical.scaled.tabHeight=Dpi.scaleAt dpi logical.tabHeight) "DPI geometry accumulated scaling"
         check (logical.scaled.tabHeight=logical.tabHeight) "DPI round trip changed logical dimensions"
     finally Dpi.set originalDpi
-    // The Alt+Tab switcher builds its list inside a low-level keyboard hook, an input-synchronous
-    // call in which COM cannot reach another process. Asking there whether a cloaked window is on
-    // this desktop failed, so a UWP app closed to the background (Realtek Audio Console) was listed.
-    // The answer from the window's last check outside the hook now stands.
+    // DWM distinguishes an app-hidden window from shell cloaking on another virtual desktop.
+    // The former needs no shell call and stays hidden even inside an input-synchronous hook;
+    // shell-cloaked windows retain the last confirmed desktop answer when COM cannot call out.
     do
         use cloaked = new System.Windows.Forms.Form(ShowInTaskbar=false, Text="Cloaked probe",
                                                      StartPosition=System.Windows.Forms.FormStartPosition.Manual,
                                                      Location=System.Drawing.Point(-20000,-20000))
         cloaked.Show()
         let mutable cloak = 1
-        CloakProbe.DwmSetWindowAttribute(cloaked.Handle, 13, &cloak, 4) |> ignore
+        let cloakResult = CloakProbe.DwmSetWindowAttribute(cloaked.Handle, 13, &cloak, 4)
         let target = cloaked.Handle
+        check (cloakResult=0 && WindowCloaking.IsCloaked target)
+              (sprintf "Could not cloak current-desktop fixture: hr=0x%08X cloaked=%b" cloakResult (WindowCloaking.IsCloaked target))
         check (not(fst(WindowCloaking.TryGetVisibleDesktopId target))) "A cloaked window inherited the visible desktop and could cross-group"
-        check (WindowCloaking.IsHiddenOnCurrentDesktop target) "A cloaked window on this desktop is not hidden"
+        let hasDesktop,desktop = WindowCloaking.TryGetDesktopId target
+        check (WindowCloaking.IsHiddenOnCurrentDesktop target)
+              (sprintf "A cloaked window on this desktop is not hidden: desktopKnown=%b desktop=%A" hasDesktop desktop)
         let insideCall = ref None
         let probe = SyncCallWindow(fun () -> insideCall.Value <- Some(WindowCloaking.IsHiddenOnCurrentDesktop target))
         probe.CreateHandle(System.Windows.Forms.CreateParams())
