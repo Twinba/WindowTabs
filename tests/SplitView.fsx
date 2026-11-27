@@ -10,7 +10,7 @@ let check condition message = if not condition then failwith message
 
 /// Pure split-view model: geometry, commands, OS events and placement plans, no windows.
 let main() =
-    let a,b,c,d = IntPtr 11,IntPtr 22,IntPtr 33,IntPtr 44
+    let a,b,c,d,e = IntPtr 11,IntPtr 22,IntPtr 33,IntPtr 44,IntPtr 55
     let gap = 6
     let frame = Rect(Pt(100,50),Sz(1000,600))
     let covers (frame:Rect) (first:Rect,divider:Rect,second:Rect) axis =
@@ -211,6 +211,15 @@ let main() =
     let bMoved = apply a (SplitWith(b,Stacked)) three
     check (SplitView.windows (SplitView.layoutOf bMoved).Value=[a;b;c] && (SplitView.layoutOf bMoved).Value.tree.second=occupied c)
           (sprintf "Splitting with a pane elsewhere did not bring it beside the current pane: %A" bMoved)
+    // Choosing another pair after showing a tab outside the panes parks the old layout. The new
+    // pair extends that tree; it must not silently replace the panes already arranged.
+    let parkedThree = Parked((SplitView.layoutOf three).Value)
+    let anotherPair = apply d (SplitWith(e,SideBySide)) parkedThree
+    check (SplitView.windows (SplitView.layoutOf anotherPair).Value=[a;c;b;d;e])
+          (sprintf "A second pair replaced the parked split: %A" anotherPair)
+    let anotherDroppedPair = apply d (DropInto(e,[],Stacked,Second)) parkedThree
+    check (SplitView.windows (SplitView.layoutOf anotherDroppedPair).Value=[a;c;b;d;e])
+          (sprintf "A second dropped pair replaced the parked split: %A" anotherDroppedPair)
     let empty = apply a (NewEmptyPane Stacked) Single
     check (empty=Split(pair (Occupied a) Empty Stacked First)) "NewEmptyPane did not create an empty second pane"
     let emptyLayout = (SplitView.layoutOf empty).Value
@@ -275,10 +284,14 @@ let main() =
     check (SplitView.onActivated c (Split nested)=Split {nested with focused=[Second;Second]} && SplitView.onActivated d (Split nested)=Parked nested) "Activation in a nested layout went wrong"
     check (apply c FocusOther parked=Split pairB) "FocusOther while parked did not bring the panes back"
     check (apply c (FillPane(c,[Second])) (Parked(pair (Occupied a) Empty SideBySide First))=Split(pair (Occupied a) (Occupied c) SideBySide Second)) "Filling while parked did not show the panes"
-    check (apply c (SplitWith(d,Stacked)) parked=Split(pair (Occupied c) (Occupied d) Stacked Second)) "A new split while parked did not discard the parked panes"
-    check (apply c (NewEmptyPane SideBySide) parked=Split(pair (Occupied c) Empty SideBySide First)) "An empty pane while parked did not discard the parked panes"
-    check (apply c (DropInto(d,[],SideBySide,First)) parked=Split {tree={axis=SideBySide;ratio=0.5;first=occupied d;second=occupied c};focused=[First]}) "A drop beside the window shown while parked did not split it and let the parked panes go"
-    check (apply c (DropInto(d,[Second],Stacked,Second)) parked=Split {tree={axis=Stacked;ratio=0.5;first=occupied c;second=occupied d};focused=[Second]}) "A drop while parked aimed at a parked pane"
+    check (SplitView.windows (SplitView.layoutOf (apply c (SplitWith(d,Stacked)) parked)).Value=[a;b;c;d])
+          "A new split while parked discarded the parked panes"
+    check (SplitView.windows (SplitView.layoutOf (apply c (NewEmptyPane SideBySide) parked)).Value=[a;b;c])
+          "An empty pane while parked discarded the parked panes"
+    check (SplitView.windows (SplitView.layoutOf (apply c (DropInto(d,[],SideBySide,First)) parked)).Value=[d;c;a;b])
+          "A drop beside the window shown while parked discarded the parked panes"
+    check (SplitView.windows (SplitView.layoutOf (apply c (DropInto(d,[Second],Stacked,Second)) parked)).Value=[a;b;c;d])
+          "A drop while parked replaced the parked panes"
     check (apply c (Swap None) parked=Parked(pair (Occupied b) (Occupied a) SideBySide First)) "Swap while parked did not stay parked"
     check (apply c (EndSplit None) parked=Single) "EndSplit while parked did not return to Single"
 

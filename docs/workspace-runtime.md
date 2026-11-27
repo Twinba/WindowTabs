@@ -123,6 +123,15 @@ A checkpoint containing the named definition and phase is atomically flushed
 through Settings before requests are sent. Settings without confirmed durable
 flush support cannot execute this lifecycle path.
 
+When a target is absent, the block names the affected slot and directs the user
+to **Configure opening**. **Restore selected** remains the non-destructive action
+for arranging windows that are already open. Restart and complete-open never fall
+back to an executable path that could reopen the wrong document or sub-application.
+
+Starting another split from tabs outside an existing parked split extends the
+same pane tree. Repeating the operation for another pair in one group therefore
+keeps the earlier panes instead of replacing them.
+
 Closing a workspace whose slots are already closed succeeds when there are no
 remaining live claims or unresolved window stamps in the recovery inventory.
 The saved slots remain available to complete-open. If a prepared operation

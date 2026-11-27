@@ -498,6 +498,32 @@ module SplitView =
     let private fresh axis current partner focused =
         {tree={axis=axis;ratio=0.5;first=Leaf(Occupied current);second=Leaf partner};focused=[focused]}
 
+    /// Starting another pair while the previous panes are parked extends the layout instead of
+    /// replacing it. This is how several independently chosen pairs remain visible in one group.
+    let private besideParked current partner axis side focused (layout:SplitLayout) =
+        let remove hwnd node =
+            match node |> Option.bind(SplitTree.pathOf hwnd) with
+            | Some [] -> None
+            | Some path -> node |> Option.map(SplitTree.remove path)
+            | None -> node
+        let remaining =
+            let withoutCurrent = Some(root layout) |> remove current
+            match partner with Occupied hwnd -> withoutCurrent |> remove hwnd | Empty -> withoutCurrent
+        let pair =
+            { axis=axis
+              ratio=0.5
+              first=Leaf(if side=First then partner else Occupied current)
+              second=Leaf(if side=Second then partner else Occupied current) }
+        match remaining with
+        | None -> {tree=pair;focused=[focused]}
+        | Some old ->
+            let tree =
+                { axis=axis
+                  ratio=0.5
+                  first=(if side=First then Branch pair else old)
+                  second=(if side=Second then Branch pair else old) }
+            {tree=tree;focused=[side;focused]}
+
     /// The split at the path turns about; a focused pane under it keeps its pane.
     let private swapAt (path:PanePath) (layout:SplitLayout) =
         match SplitTree.mapBranch path (fun branch -> {branch with first=branch.second;second=branch.first}) (root layout) with
@@ -552,8 +578,12 @@ module SplitView =
     /// `current` is the window shown on top when the command arrives.
     let rec apply current command layout =
         match command,layout with
-        | SplitWith(partner,axis),(Single | Parked _) ->
+        | SplitWith(partner,axis),Single ->
             if partner=current || partner=IntPtr.Zero then layout else Split(fresh axis current (Occupied partner) Second)
+        | SplitWith(partner,axis),Parked s ->
+            if partner=current || partner=IntPtr.Zero then layout
+            elif contains current s then apply current command (Split s)
+            else Split(besideParked current (Occupied partner) axis Second Second s)
         | SplitWith(partner,axis),Split s ->
             if partner=IntPtr.Zero then layout
             elif partner=current then
@@ -573,19 +603,26 @@ module SplitView =
                     | Branch tree -> Split {tree=tree;focused=path@[Second]}
                     | Leaf _ -> Split remaining
                 | Leaf _ -> Split(fresh axis current (Occupied partner) Second)
-        | NewEmptyPane axis,(Single | Parked _) -> Split(fresh axis current Empty First)
+        | NewEmptyPane axis,Single -> Split(fresh axis current Empty First)
+        | NewEmptyPane axis,Parked s ->
+            if contains current s then apply current command (Split s)
+            else Split(besideParked current Empty axis Second First s)
         | NewEmptyPane axis,Split s ->
             let path = currentPath current s
             match SplitTree.insert path axis Second Empty (root s) with
             | Branch tree -> Split {tree=tree;focused=path@[First]}
             | Leaf _ -> layout
-        | DropInto(hwnd,_,axis,side),(Single | Parked _) ->
-            // Beside the window shown; panes parked behind it are let go, as by any new split.
+        | DropInto(hwnd,_,axis,side),Single ->
+            // Beside the only window shown.
             if hwnd=current || hwnd=IntPtr.Zero then layout
             else
                 let s = {axis=axis;ratio=0.5;first=Leaf Empty;second=Leaf Empty}
                 let tree = s |> SplitTree.withChild side (Leaf(Occupied hwnd)) |> SplitTree.withChild (Side.other side) (Leaf(Occupied current))
                 Split {tree=tree;focused=[side]}
+        | DropInto(hwnd,target,axis,side),Parked s ->
+            if hwnd=current || hwnd=IntPtr.Zero then layout
+            elif contains current s then apply current (DropInto(hwnd,target,axis,side)) (Split s)
+            else Split(besideParked current (Occupied hwnd) axis side side s)
         | DropInto(hwnd,target,axis,side),Split s ->
             if hwnd=IntPtr.Zero then layout
             else

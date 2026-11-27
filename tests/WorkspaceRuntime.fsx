@@ -893,7 +893,10 @@ let main() =
             check (cForms |> List.forall(fun form -> not form.IsDisposed)) "Manual-binding restart preflight closed windows"
             slots.Head.launchTarget <- None
             model.saveSettings()
-            rejects (fun () -> model.runNamed("C","restart",ignore)) "Restart without a specific launch target was accepted"
+            let mutable missingTarget=""
+            try model.runNamed("C","restart",ignore) with error -> missingTarget<-error.Message
+            check (missingTarget.Contains(slots.Head.name) && missingTarget.Contains(slots.Head.title) && missingTarget.Contains("Configure a specific opening target") && missingTarget.Contains("Restore selected"))
+                  "Restart without a target did not identify the slot and safe restore action"
             check (cForms |> List.forall(fun form -> not form.IsDisposed)) "Failed restart preflight closed a window"
             slots.Head.launchTarget <- target
             model.saveSettings()

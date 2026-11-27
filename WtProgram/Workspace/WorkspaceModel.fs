@@ -1187,7 +1187,11 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
             catalogRevision=Some current
         let slots = ws.groups.list |> List.collect(fun item -> (item :?> WorkspaceGroup).windows.list |> List.map(fun item -> item :?> WorkspaceWindow))
         let validateTarget (slot:WorkspaceWindow) =
-            let target = slot.launchTarget |> Option.defaultWith(fun () -> invalidOp "Specific launch target required before restart")
+            let target = slot.launchTarget |> Option.defaultWith(fun () ->
+                let label =
+                    if String.IsNullOrWhiteSpace slot.title || String.Equals(slot.name,slot.title,StringComparison.OrdinalIgnoreCase) then slot.name
+                    else slot.name+" — "+slot.title
+                invalidOp (tr (Strings.Workspaces.specificTargetRequired (operation="restart") label)))
             WorkspaceTargets.absolutePath slot.processPath |> ignore
             if target.workingDirectory<>"" then WorkspaceTargets.absolutePath target.workingDirectory |> ignore
             WorkspaceTargets.validate target
