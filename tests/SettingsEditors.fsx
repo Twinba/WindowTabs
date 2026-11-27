@@ -49,15 +49,18 @@ do settingValues.["tabAddButton"] <- box (SettingsCatalog.choiceDefault "tabAddB
 do settingValues.["tabCloseButton"] <- box "ActiveAndHover"
 do settingValues.["tabTextWeight"] <- box "Active"
 do settingValues.["appGroupingTargets"] <- box ([] : AppGroupingTarget list)
+let windowTabRules : AppWindowTabRule list ref = ref []
 let settings = { new ISettings with
     member _.appearance = preferences
     member _.updateAppearance update = preferences <- update preferences; ThemeService.notifyChanged()
     member _.root
         with get() = JObject(JProperty("appGroupingRules",AppGroupingRules.write (settingValues.["appGroupingRules"] :?> AppGroupingRule list)),
-                             JProperty("appGroupingTargets",AppGroupingRules.writeTargets (settingValues.["appGroupingTargets"] :?> AppGroupingTarget list)))
+                             JProperty("appGroupingTargets",AppGroupingRules.writeTargets (settingValues.["appGroupingTargets"] :?> AppGroupingTarget list)),
+                             JProperty("appWindowTabRules",AppWindowTabRules.write windowTabRules.Value))
         and set(value) =
             settingValues.["appGroupingRules"] <- box(AppGroupingRules.read value)
             settingValues.["appGroupingTargets"] <- box(AppGroupingRules.readTargets value)
+            windowTabRules.Value <- AppWindowTabRules.read value
     member _.path = ""
     member _.getValue key = if settingValues.ContainsKey(key) then settingValues.[key] else box false
     member _.setValue args = let key,value = args in settingValues.[key] <- value
@@ -1196,6 +1199,12 @@ let main() =
         let space item =
             list.SelectedItem <- item
             key list Keys.Space
+        let child = runningApp.Children.[0]
+        assertTrue (child.Tag :? GroupingApplicationChoice && child.check tabs=Some false && child.check 2=None)
+                   "An identifiable child window cannot be selected independently in App rules"
+        space child
+        assertTrue (child.check tabs=Some true && runningApp.check tabs=Some false && windowTabRules.Value |> List.exists(fun rule -> rule.tabsEnabled))
+                   "Selecting a child changed its parent or did not persist the child Tabs override"
         let isOn path = lock on (fun () -> on.Contains path)
         assertTrue (apps() |> List.forall(fun app -> app.check tabs=Some false)) "An app started with tabs on"
         let group (item:TreeListItem) =

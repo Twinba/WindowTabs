@@ -111,7 +111,10 @@ type FilterService() as this =
         let path = StartupTrace.measure "filter.path" (fun () -> window.pid.processPath)
         if StartupTrace.measure "filter.window" (fun () -> this.isAppWindow(window)) then
             this.rememberApplications [path]
-            this.getIsTabbingEnabledForProcess(path)
+            let broad = this.getIsTabbingEnabledForProcess(path)
+            AppWindowTabRules.resolve (AppWindowTabRules.read Services.settings.root)
+                {path=path;title=window.text;className=window.className;commandLine=(fun () -> window.pid.commandLine)}
+            |> Option.map(fun rule -> rule.tabsEnabled) |> Option.defaultValue broad
         else false
 
     interface IFilterService with

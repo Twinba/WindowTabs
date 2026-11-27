@@ -17,7 +17,7 @@ module SettingsFile =
         else WorkingDirectory
 
     /// Keys only a WindowTabs settings file has; an import needs at least one of them.
-    let private knownKeys = ["version";"tabAppearance";"includedPaths";"excludedPaths";"runAtStartup";"alignment";"workspaces"]
+    let private knownKeys = ["version";"tabAppearance";"includedPaths";"excludedPaths";"appWindowTabRules";"runAtStartup";"alignment";"workspaces"]
 
     /// The file selected in a File Explorer window.
     let showInFolder() =

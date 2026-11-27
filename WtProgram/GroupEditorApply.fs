@@ -38,6 +38,17 @@ module GroupEditorApply =
         let pending = ref 1
         let closing = plan.closing |> List.filter WinUserApi.IsWindow
         program.suspendTabMonitoring()
+        // An explicit move from the editor is also an explicit choice to use tabs for that app.
+        // Apply it while monitoring is suspended so refresh cannot remove the window mid-plan.
+        let joining = plan.groups |> List.collect(fun step -> step.joining) |> List.filter WinUserApi.IsWindow
+        let paths =
+            joining |> List.choose(fun hwnd ->
+                try
+                    let path = OS().windowFromHwnd(hwnd).pid.processPath
+                    if String.IsNullOrWhiteSpace path then None else Some path
+                with _ -> None)
+            |> List.distinctBy AppIdentity.key
+        if not paths.IsEmpty then Services.filter.setIsTabbingEnabledForProcesses paths true
         let settle() =
             pending.Value <- pending.Value-1
             if pending.Value=0 then

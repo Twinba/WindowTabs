@@ -189,7 +189,7 @@ module SettingsCatalog =
         all |> List.choose(fun item -> match item.binding with Toggle(key,fresh,_) -> Some(key,fresh) | _ -> None)
     /// Settings that are the user's own records rather than preferences: a reset keeps them
     /// unless asked to clear them.
-    let appRulePathKeys = ["includedPaths";"excludedPaths";"autoGroupingPaths"]
+    let appRulePathKeys = ["includedPaths";"excludedPaths";"autoGroupingPaths";"appWindowTabRules"]
     let appGroupingMatchTypes = [-1]
     let appGroupingMatchDefault = -1
     let appRuleKeys = appRulePathKeys @ ["disabledNumberShortcutPaths";"enabledNumberShortcutPaths";"disabledShortcutPaths";"appTabColors";"appTabPositions";"appGroupingRules";"appGroupingTargets";"mouseGestures"]

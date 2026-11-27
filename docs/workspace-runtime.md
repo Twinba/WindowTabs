@@ -7,6 +7,13 @@ It does not claim that every application's project/chat identity is implemented.
 
 ## Ownership and grouping
 
+The live group editor lists every eligible top-level window on the current desktop, including a
+window whose application currently has tabs disabled. Moving it into a row is an explicit request
+to enable tabs for that application; the setting is applied while discovery is suspended, before
+the window is handed to the target group. Saving retains the existing row and tab order and adds
+only the selected joining windows. Explorer and shared-host programs such as Python are therefore
+available without allowing the next discovery refresh to undo the edit.
+
 `WorkspaceRuntimeRegistry` is shared across models. Its serialized access also
 supports reads from group STAs without synchronous main-thread calls. Membership
 includes WorkspaceId, GroupId, SlotId and HWND/PID/process-start/generation. A

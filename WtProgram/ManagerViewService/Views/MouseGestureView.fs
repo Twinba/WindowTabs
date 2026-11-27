@@ -517,7 +517,9 @@ type MouseGestureEditor() as this =
     let hintToggle = SettingsBindings.settingToggle "showGestureHint"
     let resetEverywhere = new SettingsResetButton(tr Strings.MouseGestures.resetEverywhere,Name="reset-gestures")
     let resetApp = new SettingsResetButton(tr Strings.MouseGestures.resetApp,Name="reset-app-gestures")
-    let menu = new GroupingApplicationMenu()
+    // Mouse gestures are scoped to an application, unlike Groups across apps, whose picker also
+    // offers distinguishable child windows.
+    let menu = new GroupingApplicationMenu(includeWindows=false)
     /// With gestures off, everything below the switch is greyed and takes no input.
     let mutable active = Services.settings.getValue("enableMouseGestures") :?> bool
     let table() = MouseGestureRules.table()
@@ -680,7 +682,8 @@ type MouseGestureEditor() as this =
                     saveBindings (fun bindings -> MouseGestures.bind bindings binding)))
         addApp.Click.Add(fun _ ->
             menu.OpenFresh(addApp.RectangleToScreen(addApp.ClientRectangle),apps() |> List.map(fun app -> app.path)))
-        menu.Picked.Add(fun path ->
+        menu.Picked.Add(fun choice ->
+            let path = choice.path
             if (MouseGestures.appFor (table()) path).IsNone then
                 let preset = MouseGesturePresets.forApp path
                 preset |> Option.iter(fun (name,_) -> notices.[path] <- name)

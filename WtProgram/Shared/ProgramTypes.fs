@@ -34,6 +34,9 @@ type AppGroupingRule = {
     groupName: string
 }
 
+/// A persistent Tabs override for one distinguishable window of an application.
+type AppWindowTabRule = { appPath:string; matchField:RuleField; matchPattern:string; tabsEnabled:bool }
+
 type SettingsRec = {
     includedPaths: Set2<string>
     excludedPaths: Set2<string>

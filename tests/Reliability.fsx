@@ -108,6 +108,35 @@ let main() =
     check (not (AppGroupingRules.hasEnabled [titled] @"c:\editor.exe") && AppGroupingRules.hasEnabled [titled;broad] @"c:\editor.exe") "A rule for some windows claimed the whole app"
     check ((AppGroupingRules.problem {titled with title=" "}).IsSome && (AppGroupingRules.problem {titled with matchType=4;title="("}).IsSome
            && (AppGroupingRules.problem titled).IsNone && (AppGroupingRules.problem broad).IsNone) "A condition's problems were not reported"
+    // A Groups across apps picker keeps a distinct child instead of widening every choice to
+    // its parent application. Shared titles fall back to arguments; ambiguous children stay out.
+    let picked =
+        GroupingApplicationChoices.build
+            [ @"C:\Apps\python.exe",IntPtr 1,"Worker","Console","-m first"
+              @"C:\Apps\python.exe",IntPtr 2,"Worker","Console","-m second"
+              @"C:\Windows\explorer.exe",IntPtr 3,"Downloads","CabinetWClass",""
+              @"C:\Windows\explorer.exe",IntPtr 4,"Documents","CabinetWClass",""
+              @"C:\Apps\same.exe",IntPtr 5,"Same","SameClass",""
+              @"C:\Apps\same.exe",IntPtr 6,"Same","SameClass","" ]
+    let specific path = picked |> List.filter(fun choice -> AppIdentity.same choice.path path && choice.hwnd.IsSome)
+    check (specific @"C:\Apps\python.exe" |> List.forall(fun choice -> choice.field=CommandLine && choice.pattern.StartsWith("-m ")))
+          "Shared-host child windows did not use their distinct command lines"
+    check ((specific @"C:\Windows\explorer.exe" |> List.map(fun choice -> choice.field,choice.pattern))=[WindowTitle,"Downloads";WindowTitle,"Documents"])
+          "Explorer child windows were not selectable by their distinct titles"
+    check ((specific @"C:\Apps\same.exe").IsEmpty) "An ambiguous child window was offered as individually identifiable"
+    let childRule = AppWindowTabRules.set [] WindowTitle @"C:\Apps\editor.exe" "Project A" false
+    let childRoot = JObject(JProperty("appWindowTabRules",AppWindowTabRules.write childRule))
+    let resolved = AppWindowTabRules.resolve (AppWindowTabRules.read childRoot) (seen "Project A" "Editor" none)
+    check (resolved |> Option.exists(fun rule -> not rule.tabsEnabled) &&
+           (AppWindowTabRules.resolve (AppWindowTabRules.read childRoot) (seen "Project B" "Editor" none)).IsNone)
+          "A persisted child Tabs override affected its parent application's other windows"
+    check ((AppWindowTabRules.resolve (AppWindowTabRules.read childRoot) (seen "Project A" "Editor" (fun () -> failwith "unreadable"))).IsSome)
+          "An unreadable command line hid a child identifiable by title"
+    let commandChild = AppWindowTabRules.set [] CommandLine @"C:\Apps\python.exe" "-m one" true
+    check ((AppWindowTabRules.resolve commandChild (seen "Worker" "Console" (fun () -> failwith "unreadable"))).IsNone)
+          "An unreadable command line raised or matched a command-line child rule"
+    check ((AppWindowTabRules.read (SettingsCatalog.resetRoot childRoot true false)).IsEmpty)
+          "Reset App rules retained per-window Tabs overrides"
     let second = {titled with id="second";title="project b"}
     let conditioned = JObject(JProperty("appGroupingRules",AppGroupingRules.write [broad;titled;second]))
     check (AppGroupingRules.read conditioned=[broad;titled;second]) "Rules for some of an app's windows were lost or merged on reading"

@@ -406,7 +406,9 @@ let main() =
                 typeof<SettingsTreeList>.GetMethod("OnMouseDown",Reflection.BindingFlags.Instance ||| Reflection.BindingFlags.Public ||| Reflection.BindingFlags.NonPublic).Invoke(tree,[|box mouse|]) |> ignore
                 pumpUntil "The refreshed application menu did not open" (fun () ->
                     editor.AddMenu.Choice |> Option.exists(fun choice -> previous<>Some choice))
-                editor.AddMenu.Choice.Value.SelectedIndex <- Array.findIndex (AppIdentity.same path) editor.AddMenu.Shown
+                editor.AddMenu.Choice.Value.SelectedIndex <-
+                    editor.AddMenu.Shown |> Array.tryFindIndex (AppIdentity.same path)
+                    |> Option.defaultWith(fun () -> failwithf "The application menu omitted %s; shown=%A applications=%A" path editor.AddMenu.Shown editor.AddMenu.Applications)
                 editor.AddMenu.DropDown |> Option.iter(fun window -> window.Close())
             let waitForTarget target =
                 pumpUntil "Editing a rule did not regroup existing HWNDs through the production adapter" (fun () ->

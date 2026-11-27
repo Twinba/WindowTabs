@@ -126,23 +126,59 @@ module ApplicationNames =
 
 /// The apps that can join a group, in a drop-down that opens from the "+" after a group's apps:
 /// the running ones, then Browse… for one that is not running.
-type GroupingApplicationMenu() as this =
+type GroupingApplicationChoice = {
+    path: string
+    hwnd: IntPtr option
+    title: string
+    field: RuleField
+    pattern: string
+}
+
+module GroupingApplicationChoices =
+    /// The whole application followed by each window that can be identified without also taking
+    /// a peer. Prefer its visible title; shared-host windows fall back to their arguments or class.
+    let build (windows:(string * IntPtr * string * string * string) list) =
+        windows
+        |> List.filter(fun (path,_,_,_,_) -> not(String.IsNullOrWhiteSpace path))
+        |> List.groupBy(fun (path,_,_,_,_) -> AppIdentity.key path)
+        |> List.sortBy(fun (_,items) -> let path,_,_,_,_ = List.head items in (ApplicationNames.label path).ToUpperInvariant(),path.ToUpperInvariant())
+        |> List.collect(fun (_,items) ->
+            let path,_,_,_,_ = List.head items
+            let unique get value =
+                not(String.IsNullOrWhiteSpace value) &&
+                (items |> List.filter(fun item -> String.Equals(get item,value,StringComparison.OrdinalIgnoreCase)) |> List.length)=1
+            let specific (p,hwnd,title,className,arguments) =
+                if unique (fun (_,_,value,_,_) -> value) title then Some {path=p;hwnd=Some hwnd;title=title;field=WindowTitle;pattern=title}
+                elif unique (fun (_,_,_,_,value) -> value) arguments then Some {path=p;hwnd=Some hwnd;title=title;field=CommandLine;pattern=arguments}
+                elif unique (fun (_,_,_,value,_) -> value) className then Some {path=p;hwnd=Some hwnd;title=title;field=WindowClass;pattern=className}
+                else None
+            {path=path;hwnd=None;title="";field=AppOnly;pattern=""} :: (items |> List.choose specific))
+
+type GroupingApplicationMenu(?includeWindows:bool) as this =
+    let includeWindows = defaultArg includeWindows true
     /// Holds the hidden drop-down control; set once the page is built.
     let mutable owner : Control = null
-    let mutable paths : string[] = [||]
+    let mutable choices : GroupingApplicationChoice[] = [||]
     /// One window of each running app, by app, for its icon.
     let mutable windows : Map<string,IntPtr> = Map.empty
     let scanned = Event<EventArgs>()
-    let mutable shown : string[] = [||]
+    let mutable shown : GroupingApplicationChoice[] = [||]
     let mutable icons : Image[] = [||]
     let mutable choice : SettingsCombo option = None
     let mutable dropDown : ToolStripDropDown option = None
-    let picked = Event<string>()
-    let scanner = new LatestWork<(string * IntPtr) list>(InvokerService.invoker :> IDispatcher,
-        (fun found ->
-            windows <- found |> List.rev |> List.map(fun (path,hwnd) -> AppIdentity.key path,hwnd) |> Map.ofList
-            this.UpdateApplications(List.map fst found)
-            scanned.Trigger(EventArgs.Empty)),ignore,ignore)
+    let picked = Event<GroupingApplicationChoice>()
+    let mutable scanGeneration = 0
+    let mutable completedGeneration = 0
+    let scanner = new LatestWork<int * (string * IntPtr * string * string * string) list>(InvokerService.invoker :> IDispatcher,
+        (fun (generation,found) ->
+            // An older scan may complete after OpenFresh has requested another one. It must not
+            // consume that opening's pending anchor with its stale (often empty) result.
+            if generation=scanGeneration then
+                completedGeneration <- generation
+                windows <- found |> List.rev |> List.map(fun (path,hwnd,_,_,_) -> AppIdentity.key path,hwnd) |> Map.ofList
+                if includeWindows then choices <- GroupingApplicationChoices.build found |> List.toArray
+                else this.UpdateApplications(found |> List.map(fun (path,_,_,_,_) -> path))
+                scanned.Trigger(EventArgs.Empty)),ignore,(fun _ -> completedGeneration <- scanGeneration; scanned.Trigger(EventArgs.Empty)))
     let retire() =
         choice |> Option.iter(fun previous -> owner.Controls.Remove(previous); previous.Dispose())
         choice <- None
@@ -155,6 +191,9 @@ type GroupingApplicationMenu() as this =
     let openPending() =
         pendingTimer.Stop()
         match pending with
+        // The timeout may use choices from the previous completed scan, but must not consume an
+        // opening with no data while the current scan is still reading its window identities.
+        | Some _ when choices.Length=0 && completedGeneration<>scanGeneration -> pendingTimer.Start()
         | Some(anchor,excluded) -> pending <- None; this.Open(anchor,excluded)
         | None -> ()
     do
@@ -164,39 +203,49 @@ type GroupingApplicationMenu() as this =
     member _.Owner with set(control:Control) = owner <- control
     member _.UpdateApplications(applications:string list) =
         let unique = Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        paths <- applications
-                 |> List.filter(fun path -> not (String.IsNullOrWhiteSpace path) && unique.Add(AppIdentity.key path))
-                 |> List.sortBy(fun path -> (ApplicationNames.label path).ToUpperInvariant(),path.ToUpperInvariant())
-                 |> List.toArray
+        choices <- applications
+                   |> List.filter(fun path -> not (String.IsNullOrWhiteSpace path) && unique.Add(AppIdentity.key path))
+                   |> List.sortBy(fun path -> (ApplicationNames.label path).ToUpperInvariant(),path.ToUpperInvariant())
+                   |> List.map(fun path -> {path=path;hwnd=None;title="";field=AppOnly;pattern=""})
+                   |> List.toArray
     /// Looks for running apps again, off the UI thread.
     member _.Scan() =
         let filter = Services.filter
+        scanGeneration <- scanGeneration+1
+        let generation = scanGeneration
         scanner.Request(fun cancellation ->
             let os = OS()
-            os.windowsInZorder.toArray |> Array.choose(fun window ->
-                cancellation.ThrowIfCancellationRequested()
-                try
-                    if window.isWindow && filter.isAppWindow(window.hwnd) then
-                        let path = window.pid.processPath
-                        if String.IsNullOrWhiteSpace path then None else Some(path,window.hwnd)
-                    else None
-                with
-                | :? OperationCanceledException -> reraise()
-                | _ -> None) |> Array.toList)
-    member _.Applications = Array.copy paths
+            generation,
+                (os.windowsInZorder.toArray |> Array.choose(fun window ->
+                    cancellation.ThrowIfCancellationRequested()
+                    try
+                        if window.isWindow && filter.isAppWindow(window.hwnd) then
+                            let path = window.pid.processPath
+                            // Failure to read a child discriminator must not remove the application
+                            // choice that worked before individual-window choices existed.
+                            let title = try window.text with _ -> ""
+                            let className = try window.className with _ -> ""
+                            let arguments = try CommandLineText.arguments window.pid.commandLine with _ -> ""
+                            if String.IsNullOrWhiteSpace path then None else Some(path,window.hwnd,title,className,arguments)
+                        else None
+                    with
+                    | :? OperationCanceledException -> reraise()
+                    | _ -> None) |> Array.toList))
+    member _.Applications = choices |> Array.map(fun choice -> choice.path) |> Array.distinctBy AppIdentity.key
     /// Raised when a scan for running apps comes in.
     member _.Scanned = scanned.Publish
     /// A running app's path and topmost window, from the last scan.
     member _.Running(app:string) =
         let key = AppIdentity.key app
-        let path = paths |> Array.tryFind(fun path -> AppIdentity.key path=key)
+        let path = choices |> Array.tryFind(fun choice -> AppIdentity.key choice.path=key) |> Option.map(fun choice -> choice.path)
         let window = windows.TryFind key |> Option.bind(fun hwnd -> try Some(OS().windowFromHwnd hwnd) with _ -> None)
                      |> Option.filter(fun window -> window.isWindow)
         path,window
     /// The app's icon as its running windows show it.
     member this.Icon(path:string) = ApplicationNames.icon path (snd (this.Running path))
     /// The apps in the drop-down last opened, in order; Browse… follows them.
-    member _.Shown = Array.copy shown
+    member _.Shown = shown |> Array.map(fun choice -> choice.path)
+    member _.ShownChoices = Array.copy shown
     member _.Choice = choice
     /// The list of the drop-down last opened.
     member _.DropDown = dropDown
@@ -211,11 +260,19 @@ type GroupingApplicationMenu() as this =
     /// Opens below a box on screen, leaving out the apps the group has already.
     member this.Open(anchor:Rectangle, excluded:string list) =
         retire()
-        shown <- paths |> Array.filter(fun path -> not (excluded |> List.exists(AppIdentity.same path)))
+        shown <- choices |> Array.filter(fun choice -> not (excluded |> List.exists(AppIdentity.same choice.path)))
         // Browse… has a folder, so its words line up with the apps' names.
         let folder = ApplicationNames.glyphIcon GroupGlyph
-        icons <- Array.append (shown |> Array.map this.Icon) [|folder|]
-        let next = SettingsUi.choice (Array.append (shown |> Array.map ApplicationNames.label) [|tr Strings.AppRules.browseApplication|])
+        let icon choice =
+            match choice.hwnd with
+            | Some hwnd -> try ImgHelper.knownWindowIcon(OS().windowFromHwnd hwnd) |> Option.defaultWith(fun () -> this.Icon choice.path) with _ -> this.Icon choice.path
+            | None -> this.Icon choice.path
+        let label choice =
+            match choice.hwnd with
+            | None -> ApplicationNames.label choice.path
+            | Some _ -> (if String.IsNullOrWhiteSpace choice.title then ApplicationNames.label choice.path else choice.title) + "  -  " + ApplicationNames.label choice.path
+        icons <- Array.append (shown |> Array.map icon) [|folder|]
+        let next = SettingsUi.choice (Array.append (shown |> Array.map label) [|tr Strings.AppRules.browseApplication|])
         next.ItemImages <- icons
         next.AccessibleName <- tr Strings.AppRules.chooseApplication
         // Many apps running: a box over them narrows the list as one types, and tighter rows keep
@@ -232,7 +289,7 @@ type GroupingApplicationMenu() as this =
             elif index=shown.Length then
                 use dialog = new OpenFileDialog(Title=tr Strings.AppRules.application,
                                                Filter=Localization.plain Strings.AppRules.applicationFiles,CheckFileExists=true)
-                if dialog.ShowDialog(owner)=DialogResult.OK then picked.Trigger(dialog.FileName))
+                if dialog.ShowDialog(owner)=DialogResult.OK then picked.Trigger({path=dialog.FileName;hwnd=None;title="";field=AppOnly;pattern=""}))
         choice <- Some next
         dropDown <- next.CreateDropDown() |> Option.map(fun window ->
             window.Show(window.Location)
@@ -425,7 +482,7 @@ type AppGroupingRulesView() as this =
         match Services.settings.root.["handMadeGroupsOpen"] with
         | value when not (isNull value) && value.Type=JTokenType.Boolean -> value.Value<bool>()
         | _ -> false
-    let mutable addToGroup : (string * string -> unit) = ignore
+    let mutable addToGroup : (string * GroupingApplicationChoice -> unit) = ignore
     let addMenu = new GroupingApplicationMenu()
     let conditionMenu = new ChipConditionMenu()
     /// The rule whose chip's arrow opened the condition menu.
@@ -612,17 +669,20 @@ type AppGroupingRulesView() as this =
     do
         addMenu.Owner <- this
         conditionMenu.Owner <- this
-        addToGroup <- fun (groupId,path) ->
+        addToGroup <- fun (groupId,choice) ->
             groups |> List.tryFind(fun group -> group.id=groupId) |> Option.iter(fun group ->
                 let previous = rules
-                // The app's rule for its every window moves here; rules for some of its windows stay.
-                let forApp (rule:AppGroupingRule) = not (AppGroupingRules.isConditioned rule) && AppIdentity.same rule.processPath path
-                let existing = rules |> List.tryFind forApp
-                let rule = {id=existing |> Option.map(fun rule -> rule.id) |> Option.defaultWith(fun () -> Guid.NewGuid().ToString("N"));enabled=true;processPath=path;title="";matchType= -1;field=AppOnly;groupId=group.id;groupName=group.name}
-                rules <- (rules |> List.filter(forApp >> not)) @ [rule]
+                // Move only the same scope. Choosing one child never broadens to its whole app.
+                let sameScope (rule:AppGroupingRule) =
+                    AppIdentity.same rule.processPath choice.path && rule.field=choice.field &&
+                    (choice.field=AppOnly || (rule.matchType=0 && String.Equals(rule.title,choice.pattern,StringComparison.OrdinalIgnoreCase)))
+                let existing = rules |> List.tryFind sameScope
+                let rule = {id=existing |> Option.map(fun rule -> rule.id) |> Option.defaultWith(fun () -> Guid.NewGuid().ToString("N"));enabled=true;processPath=choice.path
+                            title=choice.pattern;matchType=(if choice.field=AppOnly then -1 else 0);field=choice.field;groupId=group.id;groupName=group.name}
+                rules <- (rules |> List.filter(sameScope >> not)) @ [rule]
                 // A group only gathers windows with tabs; the app leaves App rules, where its tabs
                 // could be turned off.
-                if not (Services.filter.getIsTabbingEnabledForProcess path) then Services.filter.setIsTabbingEnabledForProcess path true
+                if not (Services.filter.getIsTabbingEnabledForProcess choice.path) then Services.filter.setIsTabbingEnabledForProcess choice.path true
                 save (Some previous)
                 reload (Some(GroupNode group.id)))
         this.fitToRows()

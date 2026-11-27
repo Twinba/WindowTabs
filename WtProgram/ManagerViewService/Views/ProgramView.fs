@@ -15,8 +15,9 @@ module private ProgramItems =
         // Auto grouping only decides which group a tabbed window joins.
         TreeListItem(ApplicationNames.label path,Icon=Option.toObj icon,Glyph=WindowGlyph,Tag=path,
                      Checks=[|None;Some tabs;Some(Services.program.getAutoGroupingEnabled path)|])
-    let window (window:Window) =
-        TreeListItem(window.text,Icon=Option.toObj (ImgHelper.windowIcon window),Glyph=WindowGlyph)
+    let window (window:Window) (choice:GroupingApplicationChoice option) enabled =
+        TreeListItem(window.text,Icon=Option.toObj (ImgHelper.windowIcon window),Glyph=WindowGlyph,
+                     Tag=(choice |> Option.map box |> Option.toObj),Checks=[|None;(choice |> Option.map(fun _ -> enabled));None|])
 type ProgramView() as this=
     let invoker = InvokerService.invoker
     let list =
@@ -68,8 +69,17 @@ type ProgramView() as this=
     do
         groupingRules.Changed.Add(fun _ -> this.populateNodes())
         list.CheckChanged.Add(fun (item,column,value) ->
-            let changed = [item] |> List.filter(fun app -> app.checkEnabled column)
-            if column=ProgramItems.tabsColumn then
+            match item.Tag with
+            | :? GroupingApplicationChoice as choice when column=ProgramItems.tabsColumn && choice.field<>AppOnly ->
+                let root = Services.settings.root
+                root.["appWindowTabRules"] <- AppWindowTabRules.write (AppWindowTabRules.set (AppWindowTabRules.read root) choice.field choice.path choice.pattern value)
+                Services.settings.root <- root
+                item.Checks.[column] <- Some value
+                Services.program.refresh()
+                list.Invalidate()
+            | :? string ->
+              let changed = [item] |> List.filter(fun app -> app.checkEnabled column)
+              if column=ProgramItems.tabsColumn then
                 Services.filter.setIsTabbingEnabledForProcesses (changed |> List.map path) value
                 for app in changed do
                     app.Checks.[column] <- Some value
@@ -77,14 +87,15 @@ type ProgramView() as this=
                     if not value && app.check ProgramItems.groupingColumn = Some true then
                         Services.program.setAutoGroupingEnabled (path app) false
                         app.Checks.[ProgramItems.groupingColumn] <- Some false
-            elif column=ProgramItems.groupingColumn then
+              elif column=ProgramItems.groupingColumn then
                 if value then
                     Services.filter.setIsTabbingEnabledForProcesses (changed |> List.map path) true
                     for app in changed do app.Checks.[ProgramItems.tabsColumn] <- Some true
                 for app in changed do
                     Services.program.setAutoGroupingEnabled (path app) value
                     app.Checks.[column] <- Some value
-            list.Invalidate())
+              list.Invalidate()
+            | _ -> ())
         this.populateNodes()
         let subscription = Services.settings.notifyValue "enableTabbingByDefault" (fun _ ->
             if not panel.IsDisposed then invoker.asyncInvoke(fun () -> if not panel.IsDisposed then this.populateNodes()))
@@ -123,6 +134,7 @@ type ProgramView() as this=
         // Only running apps: an app is set while it is open, and a saved rule for one that is not
         // (an installer run once, say) still applies when it runs again.
         let customRules = Services.settings.getValue("appGroupingRules") :?> AppGroupingRule list
+        let windowRules = AppWindowTabRules.read Services.settings.root
         // A grouped window in full screen has no caption buttons, so it does not look like an app
         // window; its group still lists it, as Remote Desktop's. Read here: groups belong to this thread.
         let grouped = try Set.ofSeq (Services.desktop.groups.list |> Seq.collect(fun group -> group.windows.list)) with _ -> Set.empty
@@ -130,11 +142,25 @@ type ProgramView() as this=
             let items = ResizeArray<TreeListItem>()
             try
                 let os = OS()
+                let visible =
+                    os.windowsInZorder.toArray |> Array.choose(fun window ->
+                        try if window.isWindow && (Services.filter.isAppWindow(window.hwnd) || grouped.Contains window.hwnd) then Some window else None with _ -> None)
+                let choices =
+                    visible |> Array.choose(fun window ->
+                        try
+                            let path = window.pid.processPath
+                            let title = try window.text with _ -> ""
+                            let className = try window.className with _ -> ""
+                            let arguments = try CommandLineText.arguments window.pid.commandLine with _ -> ""
+                            if String.IsNullOrWhiteSpace path then None else Some(path,window.hwnd,title,className,arguments)
+                        with _ -> None)
+                    |> Array.toList |> GroupingApplicationChoices.build
+                    |> List.choose(fun choice -> choice.hwnd |> Option.map(fun hwnd -> hwnd,choice)) |> Map.ofList
                 let procs = Collections.Generic.Dictionary<string,TreeListItem>(StringComparer.OrdinalIgnoreCase)
-                for window in os.windowsInZorder.toArray do
+                for window in visible do
                     cancellation.ThrowIfCancellationRequested()
                     try
-                        if window.isWindow && (Services.filter.isAppWindow(window.hwnd) || grouped.Contains window.hwnd) then
+                        if window.isWindow then
                             cancellation.ThrowIfCancellationRequested()
                             let path = window.pid.processPath
                             if not(String.IsNullOrEmpty(path)) then
@@ -147,7 +173,12 @@ type ProgramView() as this=
                                         items.Add(item)
                                         item
                                 cancellation.ThrowIfCancellationRequested()
-                                if window.isWindow then exe.Add(ProgramItems.window window) |> ignore
+                                if window.isWindow then
+                                    let choice = choices.TryFind window.hwnd
+                                    let enabled =
+                                        AppWindowTabRules.resolve windowRules {path=path;title=window.text;className=window.className;commandLine=(fun () -> window.pid.commandLine)}
+                                        |> Option.map(fun rule -> rule.tabsEnabled) |> Option.defaultValue(Services.filter.getIsTabbingEnabledForProcess path)
+                                    exe.Add(ProgramItems.window window choice enabled) |> ignore
                     with
                     | :? OperationCanceledException -> reraise()
                     | _ -> () // A window/process can disappear while scanning.

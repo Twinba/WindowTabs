@@ -201,3 +201,28 @@ module AppGroupingRules =
                 match desktop,desktopOf other with
                 | Some a,Some b -> a=b
                 | _ -> false))
+
+module AppWindowTabRules =
+    let read (root:JObject) =
+        match root.["appWindowTabRules"] with
+        | :? JArray as items ->
+            items |> Seq.choose(fun item ->
+                try
+                    let field = RuleField.parse(item.["field"].Value<string>()) |> Option.defaultWith(fun () -> invalidArg "field" "Invalid field")
+                    if field=AppOnly then None else
+                    let rule = {appPath=item.["processPath"].Value<string>();matchField=field;matchPattern=item.["pattern"].Value<string>();tabsEnabled=item.["enabled"].Value<bool>()}
+                    if String.IsNullOrWhiteSpace rule.appPath || String.IsNullOrWhiteSpace rule.matchPattern then None else Some rule
+                with _ -> None)
+            |> Seq.distinctBy(fun rule -> AppIdentity.key rule.appPath,rule.matchField,rule.matchPattern.ToUpperInvariant()) |> Seq.toList
+        | _ -> []
+    let write rules =
+        JArray(rules |> List.map(fun rule -> JObject(JProperty("processPath",rule.appPath),JProperty("field",RuleField.serialize rule.matchField),JProperty("pattern",rule.matchPattern),JProperty("enabled",rule.tabsEnabled))))
+    let private value (window:RuleWindow) field =
+        match field with WindowTitle -> window.title | WindowClass -> window.className | CommandLine -> CommandLineText.arguments(window.commandLine()) | AppOnly -> ""
+    let resolve rules (window:RuleWindow) =
+        rules |> List.tryFind(fun rule ->
+            AppIdentity.same rule.appPath window.path &&
+            (try String.Equals(value window rule.matchField,rule.matchPattern,StringComparison.OrdinalIgnoreCase) with _ -> false))
+    let set rules (choiceField:RuleField) path pattern enabled =
+        let same rule = AppIdentity.same rule.appPath path && rule.matchField=choiceField && String.Equals(rule.matchPattern,pattern,StringComparison.OrdinalIgnoreCase)
+        (rules |> List.filter(same >> not)) @ [{appPath=path;matchField=choiceField;matchPattern=pattern;tabsEnabled=enabled}]

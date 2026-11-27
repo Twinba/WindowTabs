@@ -929,6 +929,15 @@ let main() =
         let detached = Collections.Generic.List<IntPtr>()
         let desktopRef : IDesktop option ref = ref None
         let suspended = ref 0
+        let enabledPaths = Collections.Generic.List<string>()
+        Services.register<IFilterService>({new IFilterService with
+            member _.isAppWindow hwnd = WinUserApi.IsWindow hwnd
+            member _.isAppWindowStyle hwnd = WinUserApi.IsWindow hwnd
+            member _.isTabbableWindow hwnd = WinUserApi.IsWindow hwnd
+            member _.isTabbingEnabledForAllProcessesByDefault with get() = false and set _ = ()
+            member _.setIsTabbingEnabledForProcess path enabled = if enabled then enabledPaths.Add path
+            member _.setIsTabbingEnabledForProcesses paths enabled = if enabled then enabledPaths.AddRange paths
+            member _.getIsTabbingEnabledForProcess _ = false})
         Services.register<IProgram>({new IProgram with
             member _.version = "test"
             member _.isFirstRun = false
@@ -1023,6 +1032,8 @@ let main() =
             check (suspended.Value=0) "Tab monitoring was not resumed after the run"
             let result = outcome.Value.Value
             check (result.moved=3 && result.made=1 && result.detached=1 && result.skipped=[]) (sprintf "The outcome is not as expected: %A" result)
+            check (enabledPaths |> Seq.exists(fun path -> AppIdentity.same path (Diagnostics.Process.GetCurrentProcess().MainModule.FileName)))
+                  "Saving an explicitly added window did not enable tabs for its application"
             check (detached.Count=1 && detached.[0]=w2) "The window made loose was not detached"
             // The split's tabs keep layout order in the strip, so the pair reads left to right.
             pumpUntil "The first group did not end up with its two windows" (fun () -> List.sort (order groupA)=List.sort [w1;w4])

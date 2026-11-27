@@ -88,6 +88,19 @@ Every `notifyValue` subscription returns `IDisposable`. The owner must dispose i
 
 ## UI responsibilities
 
+Groups across apps offer both an application's broad rule and each live window that can be
+distinguished from its peers. A child choice is stored as an exact title, command-line-argument,
+or window-class condition; the picker prefers them in that order and omits a child when the
+available evidence would also match another window. Choosing a child therefore never silently
+widens the rule to the parent executable. The broad application choice remains available and
+keeps the legacy behaviour.
+
+The expanded App rules row gives an identifiable child window its own Tabs checkbox. Its override
+is persisted in `appWindowTabRules` with the same exact discriminator and takes precedence over the
+parent application's default. The Auto group checkbox remains an application operation; a specific
+cross-application destination belongs in Groups across apps. Ambiguous child rows remain read-only
+instead of changing every peer that happens to share the same evidence.
+
 - `SettingsCatalog.fs`: stable IDs, localized labels/descriptions and search keywords.
 - `SettingsStyle.fs`: palettes and drawing shapes.
 - `SettingsControls.fs`: navigation, toggles, theme previews, instant choice popup and scrollbar.

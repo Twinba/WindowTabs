@@ -1159,7 +1159,9 @@ type Program(lifetime:LifetimeScope, ?settings:Settings) as this =
             let onDesktop = entries |> List.map(fun entry -> entry.hwnd) |> set
             let groups = live |> List.filter(fun info -> (info :> IGroup).windows.list |> List.exists onDesktop.Contains)
             let grouped = groups |> List.collect(fun info -> (info :> IGroup).windows.list) |> set
-            let loose = entries |> List.map(fun entry -> entry.hwnd) |> List.filter(fun each -> not(grouped.Contains each) && Services.filter.isTabbableWindow each)
+            // The editor is also where a user explicitly opts a window into tabs. Listing only
+            // already-tabbable windows hid Explorer, Python hosts and every app turned off in App rules.
+            let loose = entries |> List.map(fun entry -> entry.hwnd) |> List.filter(fun each -> not(grouped.Contains each) && Services.filter.isAppWindow each)
             if groups.IsEmpty && loose.IsEmpty then Notice.remind (tr Strings.GroupEditor.title) (tr Strings.GroupEditor.noGroup)
             else
                 let zorder = this.hwndZorders()
