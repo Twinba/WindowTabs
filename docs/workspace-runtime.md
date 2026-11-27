@@ -123,10 +123,23 @@ A checkpoint containing the named definition and phase is atomically flushed
 through Settings before requests are sent. Settings without confirmed durable
 flush support cannot execute this lifecycle path.
 
-When a target is absent, the block names the affected slot and directs the user
-to **Configure opening**. **Restore selected** remains the non-destructive action
-for arranging windows that are already open. Restart and complete-open never fall
-back to an executable path that could reopen the wrong document or sub-application.
+When a target is absent, the block names the affected slot and explains that the
+exact window must be reopened before the workspace is updated or saved again, so
+WindowTabs can recapture it automatically. **Restore selected** remains the
+non-destructive action for arranging windows that are already open. Restart and
+complete-open never fall back to an executable path that could reopen the wrong
+document or sub-application.
+
+Saving a named workspace now captures a target directly from each live window when
+Windows exposes a concrete identity. Explorer windows use the folder reported by
+the Shell window object and reopen it with Explorer's new-window option so a reused
+window cannot satisfy the receipt. Direct processes such as `pythonw.exe` retain their exact
+argument list only when it contains an absolute existing file or directory; that
+resource becomes the identity checked on the launched process and window. VS Code
+and Notepad++ are normalized through their existing verified builders. A bare EXE,
+an unreadable command line or a shared host without a concrete resource remains
+blocked. Adding, binding, merging or recovering a live claimed slot also backfills
+the target, so old definitions can be upgraded without hand-editing JSON.
 
 Starting another split from tabs outside an existing parked split extends the
 same pane tree. Repeating the operation for another pair in one group therefore

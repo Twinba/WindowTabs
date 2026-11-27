@@ -627,6 +627,13 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
     let terminalWindowImage = defaultArg terminalWindowImage WorkspaceTargets.isWindowsTerminalWindow
     let codexWindowImage = defaultArg codexWindowImage WorkspaceTargets.isCodexDesktopWindow
     let suppliedLaunchAdapter = launchSlot.IsSome
+    let explorerPath hwnd = Bemo.Win32.ExplorerWindowPath.TryGetPath(hwnd) |> Option.ofObj
+    let captureTarget hwnd =
+        try
+            let window=os.windowFromHwnd hwnd
+            let folder=if WorkspaceTargets.isExplorerExecutable window.pid.processPath then explorerPath hwnd else None
+            WorkspaceTargets.capture window.pid.processPath window.pid.commandLine folder
+        with _ -> None
     let launchSlot = defaultArg launchSlot (fun slot ->
         let target = slot.launchTarget |> Option.defaultWith(fun () -> invalidOp "Specific launch target required")
         WorkspaceTargets.validate target
@@ -636,6 +643,10 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
             start.UseShellExecute <- true
             Diagnostics.Process.Start start |> ignore
             CodexThreadRequest thread
+        | None when (WorkspaceTargets.explorerFolder slot.processPath target).IsSome ->
+            let folder=(WorkspaceTargets.explorerFolder slot.processPath target).Value
+            Diagnostics.Process.Start(Diagnostics.ProcessStartInfo(slot.processPath,String.concat " " (target.arguments |> List.map WorkspaceTargets.quote),UseShellExecute=false)) |> ignore
+            ExplorerRequest folder
         | None ->
             let terminalTitle = if WorkspaceTargets.isTerminalLauncher slot.processPath then Some("WindowTabs-"+Guid.NewGuid().ToString("N")) else None
             let arguments=terminalTitle |> Option.map(fun title -> WorkspaceTargets.withTerminalReceiptTitle title target) |> Option.defaultValue target.arguments
@@ -722,6 +733,7 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                 ww.zorder <- innerZorder.find(hwnd)
                 ww.matchType <- WorkspaceWindowTitleMatchType.ExactMatch
                 ww.capturedHwnd <- hwnd
+                if namedCapture then ww.launchTarget <- captureTarget hwnd
                 wsGroup.addWindow(ww)
             // The split names its windows by their place in the list just saved.
             let indexOf = Map2(live.enumerate.map(fun (j,hwnd) -> hwnd,j))
@@ -780,6 +792,9 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                                 | ProfileProcessLaunch(started,previous),Some observed -> WorkspaceTargets.profileProcessReceiptCurrent started previous observed
                                 | TerminalWindowLaunch(previous,title),Some observed -> WorkspaceTargets.terminalWindowReceiptCurrent previous title window.text observed && terminalWindowImage window.pid.processPath
                                 | CodexThreadLaunch(previous,_),Some observed -> WorkspaceTargets.codexThreadReceiptCurrent previous observed && codexWindowImage window.pid.processPath
+                                | ExplorerWindowLaunch(previous,folder),Some observed ->
+                                    WorkspaceTargets.isExplorerExecutable window.pid.processPath &&
+                                    WorkspaceTargets.explorerWindowReceiptCurrent previous folder (defaultArg (explorerPath hwnd) "") observed
                                 | WindowLaunch expected,Some observed -> observed=expected
                                 | _ -> false
                             authorized &&
@@ -788,7 +803,8 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                             | ProcessLaunch _ | ProfileProcessLaunch _ -> WorkspaceTargets.matchesProcessReceipt slot.processPath slot.title target window.pid.processPath window.text (identityArguments hwnd)
                             | TerminalWindowLaunch _ -> true // Authorization above binds a fresh official Terminal window to its unguessable title.
                             | CodexThreadLaunch _ -> true // The official deep link and a sole fresh Codex window form the receipt.
-                            | TerminalLaunch _ | CodexThreadRequest _ -> false
+                            | ExplorerWindowLaunch _ -> true // Authorization above binds a fresh Explorer window to its observed folder.
+                            | TerminalLaunch _ | CodexThreadRequest _ | ExplorerRequest _ -> false
                         with _ -> false
                     | _ -> false
             | _ -> false
@@ -815,7 +831,8 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                                 | ProfileProcessLaunch(start,previous) -> WorkspaceTargets.profileProcessReceiptCurrent start previous observation
                                 | TerminalWindowLaunch(previous,title) -> WorkspaceTargets.terminalWindowReceiptCurrent previous title (os.windowFromHwnd(hwnd).text) observation
                                 | CodexThreadLaunch(previous,_) -> WorkspaceTargets.codexThreadReceiptCurrent previous observation && codexWindowImage (os.windowFromHwnd(hwnd).pid.processPath)
-                                | TerminalLaunch _ | CodexThreadRequest _ -> false
+                                | ExplorerWindowLaunch(previous,folder) -> WorkspaceTargets.explorerWindowReceiptCurrent previous folder (defaultArg (explorerPath hwnd) "") observation
+                                | TerminalLaunch _ | CodexThreadRequest _ | ExplorerRequest _ -> false
                                 | WindowLaunch window -> window=observation
                             let image=(os.windowFromHwnd hwnd).pid.processImage
                             let actual=WorkspaceTargets.isolatedProfileArguments (identityArguments hwnd)
@@ -973,7 +990,21 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
         let ws = this.named name
         if readOnly || catalogRevision<>Some(WorkspaceDocument.fingerprint((WorkspaceCatalogAccess.get Services.settings).Read())) then invalidOp "Stale or read-only workspace catalog"
         if not(WorkspaceRuntime.beginOperation ws.workspaceId.Value) then invalidOp "Workspace operation already active"
-        try this.restoreWorkspace(ws,strict=true)
+        try
+            let result=this.restoreWorkspace(ws,strict=true)
+            let mutable enriched=false
+            for (claim:WorkspaceMembership) in WorkspaceRuntime.registry.Snapshot ws.workspaceId.Value do
+                let slot : WorkspaceWindow =
+                    ws.groups.list |> List.pick(fun groupItem ->
+                        (groupItem :?> WorkspaceGroup).windows.list |> List.tryPick(fun slotItem ->
+                            let candidate=slotItem :?> WorkspaceWindow
+                            if candidate.slotId=Some claim.slot.slot then Some candidate else None))
+                if slot.launchTarget.IsNone then
+                    match captureTarget claim.window.hwnd with
+                    | Some target -> slot.launchTarget<-Some target; enriched<-true
+                    | None -> ()
+            if enriched then this.saveSettings(); this.confirmCatalog()
+            result
         finally WorkspaceRuntime.endOperation ws.workspaceId.Value
 
     /// Tries the windows an earlier restore did not find again, after their apps have started.
@@ -1094,6 +1125,7 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
             let window = os.windowFromHwnd observed.hwnd
             let slot = WorkspaceWindow(name=window.pid.exeName,title=window.text,processPath=window.pid.processPath,
                                        matchType=WorkspaceWindowTitleMatchType.ExactMatch,zorder=highest+1+index)
+            slot.launchTarget <- captureTarget observed.hwnd
             slot.ensureIdentity()
             destination.addWindow slot
             slot,observed)
@@ -1113,12 +1145,16 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
         if readOnly || catalogRevision<>Some(WorkspaceDocument.fingerprint((WorkspaceCatalogAccess.get Services.settings).Read())) then invalidOp "Stale or read-only workspace catalog"
         if not(candidates() |> List.contains hwnd) then invalidArg "hwnd" "Select an application window"
         if WorkspaceRuntime.operationActive ws.workspaceId.Value then invalidOp "Workspace operation already active"
-        let group = ws.groups.list |> List.map(fun item -> item :?> WorkspaceGroup)
-                    |> List.find(fun group -> group.windows.list |> List.exists(fun item -> (item :?> WorkspaceWindow).slotId=Some slotId))
+        let boundWorkspace,group,slot = this.slotContext slotId
+        if not(obj.ReferenceEquals(boundWorkspace,ws)) then invalidArg "slotId" "Select a slot in this workspace"
         this.confirmCatalog()
         if expected |> Option.exists(fun value -> WorkspaceRuntime.observe hwnd<>Some value) then invalidOp "Selected window changed"
         match WorkspaceRuntime.stamp hwnd with
-        | Some observation when WorkspaceRuntime.claim({workspace=ws.workspaceId.Value;slot=slotId},group.groupId.Value,observation) -> ()
+        | Some observation when WorkspaceRuntime.claim({workspace=ws.workspaceId.Value;slot=slotId},group.groupId.Value,observation) ->
+            if slot.launchTarget.IsNone then
+                slot.launchTarget <- captureTarget hwnd
+                this.saveSettings()
+                this.confirmCatalog()
         | _ -> invalidOp "Window or slot already belongs to another workspace"
 
     /// Update only live, owned slots. Closed definitions and their raw JSON/split references remain intact.
@@ -1141,8 +1177,8 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                     let slot = item :?> WorkspaceWindow
                     live |> List.tryFind(fun claim -> claim.slot.slot=slot.slotId.Value) |> Option.iter(fun claim ->
                         if slot.launchTarget.IsNone then
-                            let title,path=readCurrent claim (fun window -> window.text,window.pid.processPath)
-                            updates.Add(fun () -> slot.title<-title;slot.processPath<-path))
+                            let title,path,target=readCurrent claim (fun window -> window.text,window.pid.processPath,captureTarget claim.window.hwnd)
+                            updates.Add(fun () -> slot.title<-title;slot.processPath<-path;slot.launchTarget<-target))
                 live |> List.tryHead |> Option.iter(fun claim ->
                     let placement=readCurrent claim (fun window -> window.placement)
                     updates.Add(fun () -> group.placement<-placement))
@@ -1346,6 +1382,8 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                     | TerminalWindowLaunch _ -> invalidOp "Terminal window receipts are created only by the verified Windows Terminal adapter"
                     | CodexThreadRequest thread when WorkspaceTargets.codexThreadId slot.launchTarget.Value<>Some thread -> invalidOp "Invalid Codex thread launch receipt"
                     | CodexThreadLaunch _ -> invalidOp "Codex thread window receipts are created only by the verified deep-link adapter"
+                    | ExplorerRequest folder when WorkspaceTargets.explorerFolder slot.processPath slot.launchTarget.Value<>Some folder -> invalidOp "Invalid Explorer folder launch receipt"
+                    | ExplorerWindowLaunch _ -> invalidOp "Explorer window receipts are created only by the verified folder adapter"
                     | _ ->
                         let receipt =
                             match rawReceipt with
@@ -1353,6 +1391,7 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                                 ProfileProcessLaunch(started,before |> List.choose snd)
                             | TerminalLaunch title -> TerminalWindowLaunch(before |> List.choose snd,title)
                             | CodexThreadRequest thread -> CodexThreadLaunch(before |> List.choose snd,thread)
+                            | ExplorerRequest folder -> ExplorerWindowLaunch(before |> List.choose snd,folder)
                             | other -> other
                         let id = slot.slotId.Value
                         receipts.[id] <- receipt
@@ -1527,6 +1566,16 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
             workspaces |> List.iter(fun json -> this.addWorkspace(Workspace.deserialize(json)))
         finally loading <- false
         if not readOnly then this.synchronizeMembership()
+        if not readOnly then
+            let mutable enriched=false
+            for ws in this.workspaces.list do
+                for claim in WorkspaceRuntime.registry.Snapshot ws.workspaceId.Value do
+                    let _,_,slot=this.slotContext claim.slot.slot
+                    if slot.launchTarget.IsNone then
+                        match captureTarget claim.window.hwnd with
+                        | Some target -> slot.launchTarget<-Some target; enriched<-true
+                        | None -> ()
+            if enriched then this.saveSettings()
         if not warnings.IsEmpty then
             Alert.show AlertKind.Warning (tr Strings.Workspaces.dataWarnings) (String.concat "\n" (warnings |> List.truncate 8))
 

@@ -895,8 +895,8 @@ let main() =
             model.saveSettings()
             let mutable missingTarget=""
             try model.runNamed("C","restart",ignore) with error -> missingTarget<-error.Message
-            check (missingTarget.Contains(slots.Head.name) && missingTarget.Contains(slots.Head.title) && missingTarget.Contains("Configure a specific opening target") && missingTarget.Contains("Restore selected"))
-                  "Restart without a target did not identify the slot and safe restore action"
+            check (missingTarget.Contains(slots.Head.name) && missingTarget.Contains(slots.Head.title) && missingTarget.Contains("could not capture a specific opening target") && missingTarget.Contains("save the workspace again") && missingTarget.Contains("Restore selected"))
+                  "Restart without a captured target did not identify the slot and automatic recapture path"
             check (cForms |> List.forall(fun form -> not form.IsDisposed)) "Failed restart preflight closed a window"
             slots.Head.launchTarget <- target
             model.saveSettings()

@@ -6,7 +6,7 @@ open System.Runtime.InteropServices
 type WorkspaceMembership = { slot:WorkspaceSlotRef; group:GroupId; window:WorkspaceWindowInstance }
 type internal WorkspaceProfileWitness = { path:string; directory:Bemo.Win32.WorkspaceProfilePath.DirectoryIdentity; imageId:string }
 
-/// Explicit opt-in data. Never capture arbitrary appProcess command lines into settings.
+/// A verified resource or process argument captured for reopening one saved slot.
 type WorkspaceLaunchTarget = { arguments:string list; workingDirectory:string; identityArgument:string; requiresConfirmation:bool }
 type WorkspaceLaunchReceipt =
     | ProcessLaunch of pid:int * processStarted:int64
@@ -15,6 +15,8 @@ type WorkspaceLaunchReceipt =
     | TerminalWindowLaunch of previous:WorkspaceWindowInstance list * title:string
     | CodexThreadRequest of threadId:Guid
     | CodexThreadLaunch of previous:WorkspaceWindowInstance list * threadId:Guid
+    | ExplorerRequest of folder:string
+    | ExplorerWindowLaunch of previous:WorkspaceWindowInstance list * folder:string
     | WindowLaunch of WorkspaceWindowInstance
 
 module WorkspaceTargets =
@@ -63,6 +65,9 @@ module WorkspaceTargets =
         started>0L && observed.processStarted>=started && not(List.contains observed previous)
     let terminalWindowReceiptCurrent previous title candidateTitle observed =
         not(String.IsNullOrWhiteSpace title) && candidateTitle=title && not(List.contains observed previous)
+    let explorerWindowReceiptCurrent previous expectedFolder actualFolder observed =
+        not(List.contains observed previous) && not(String.IsNullOrWhiteSpace actualFolder) &&
+        (Bemo.Win32.WorkspaceProfilePath.ObserveDirectory expectedFolder).SameAs(Bemo.Win32.WorkspaceProfilePath.ObserveDirectory actualFolder)
     let absolutePath (path:string) =
         let drive = not(String.IsNullOrWhiteSpace path) && path.Length>=3 && Char.IsLetter(path.[0]) && path.[1]=':' && (path.[2]='\\' || path.[2]='/')
         let unc = not(String.IsNullOrWhiteSpace path) && path.StartsWith(@"\\") && (path.Substring(2).Split([|'\\';'/'|],StringSplitOptions.RemoveEmptyEntries).Length>=2)
@@ -121,6 +126,8 @@ module WorkspaceTargets =
         IO.Path.GetFileName(executable).Equals("chrome.exe",StringComparison.OrdinalIgnoreCase)
     let isTerminalLauncher executable =
         match IO.Path.GetFileName(executable).ToLowerInvariant() with "wt.exe" | "windowsterminal.exe" -> true | _ -> false
+    let isExplorerExecutable executable =
+        IO.Path.GetFileName(executable).Equals("explorer.exe",StringComparison.OrdinalIgnoreCase)
     let terminalImageMetadata executable original product company =
         IO.Path.GetFileName(executable).Equals("WindowsTerminal.exe",StringComparison.OrdinalIgnoreCase) &&
         String.Equals(original,"WindowsTerminal.exe",StringComparison.OrdinalIgnoreCase) &&
@@ -215,6 +222,14 @@ module WorkspaceTargets =
         absolutePath resource |> ignore
         {arguments=(if session then ["-multiInst";"-openSession";resource] else ["-multiInst";"-nosession";resource])
          workingDirectory="";identityArgument=resource;requiresConfirmation=false}
+    let explorer folder =
+        let folder=absolutePath folder
+        if not(IO.Directory.Exists folder) then invalidArg "folder" "Explorer folder is unavailable"
+        {arguments=["/n";folder];workingDirectory="";identityArgument=folder;requiresConfirmation=false}
+    let explorerFolder executable target =
+        match target.arguments with
+        | ["/n";folder] when isExplorerExecutable executable && target.identityArgument=folder && target.workingDirectory="" -> Some folder
+        | _ -> None
     let terminal directory profile =
         absolutePath directory |> ignore
         {arguments=["--window";"new";"new-tab";"--startingDirectory";directory]@(if String.IsNullOrWhiteSpace profile then [] else ["--profile";profile])
@@ -266,6 +281,31 @@ module WorkspaceTargets =
     let automaticTarget executable target =
         not target.requiresConfirmation || (codexThreadId target).IsSome ||
         (isTerminalLauncher executable && (terminalArguments target).IsSome)
+
+    /// Persist only a concrete filesystem resource observed in the process arguments. Shared-host
+    /// apps without such an identity remain blocked instead of being guessed from title or EXE.
+    let capture executable commandLine explorerPath =
+        if isExplorerExecutable executable then explorerPath |> Option.bind(fun folder -> try Some(explorer folder) with _ -> None)
+        else
+            let parsed=arguments commandLine
+            let tail =
+                match parsed with
+                | image::rest when String.Equals(IO.Path.GetFileName image,IO.Path.GetFileName executable,StringComparison.OrdinalIgnoreCase) -> rest
+                | _ -> []
+            let resource = tail |> List.tryFind(fun value ->
+                try IO.Path.IsPathRooted value && (IO.File.Exists value || IO.Directory.Exists value)
+                with _ -> false)
+            match IO.Path.GetFileName(executable).ToLowerInvariant(),resource with
+            | ("code.exe" | "code-insiders.exe"),Some project ->
+                try isolatedProfileArguments tail |> Option.map(fun profile -> vsCode project profile)
+                with _ -> None
+            | "notepad++.exe",Some document -> Some(notepadPlusPlus document false)
+            | name,_ when isChromeExecutable executable || isTerminalLauncher executable || name="chatgpt.exe" -> None
+            | _,Some identity ->
+                Some {arguments=tail;identityArgument=identity
+                      workingDirectory=(if IO.File.Exists identity then IO.Path.GetDirectoryName identity else "")
+                      requiresConfirmation=false}
+            | _ -> None
     let withTerminalReceiptTitle title target =
         match terminalArguments target with
         | Some tail -> ["--window";"new";"new-tab";"--title";title;"--suppressApplicationTitle";"--startingDirectory";target.identityArgument]@tail
@@ -286,12 +326,16 @@ module WorkspaceTargets =
                 invalidOp "A VS Code environment override replaces the isolated profile; explicit binding is required"
         | "chrome.exe" -> require ((isolatedProfile target).IsSome && List.contains "--new-window" args)
         | "notepad++.exe" -> require (List.contains "-multiInst" args && (List.contains "-openSession" args <> List.contains "-nosession" args))
+        | "explorer.exe" -> require ((explorerFolder executable target).IsSome)
         | "wt.exe" | "windowsterminal.exe" ->
             require ((terminalArguments target).IsSome)
             require ((args |> List.filter(fun arg -> arg="--window" || arg="-w" || arg.StartsWith("--window=") || (arg.StartsWith("-w") && not(arg.StartsWith("--"))))).Length=1)
         | "chatgpt.exe" ->
             require (isCodexDesktopWindow executable && (codexThreadId target).IsSome && args.Length=1)
-        | _ -> invalidOp "No documented launch adapter is configured for this executable"
+        | _ ->
+            require (IO.Path.IsPathRooted target.identityArgument &&
+                     (IO.File.Exists target.identityArgument || IO.Directory.Exists target.identityArgument) &&
+                     not args.IsEmpty)
 
 /// Decode only documented target builders; custom targets remain unchanged until edited.
 module WorkspaceTargetEditor =

@@ -253,12 +253,51 @@ let bindings() =
     check (registry.Release(a,window) && registry.TryClaim("revision-1",c,{window with generation=2L})=WorkspaceClaim.Claimed) "Released HWND could not be claimed"
     check (registry.TryClaim("revision-1",a,{window with hwnd=IntPtr.Zero})=WorkspaceClaim.Invalid) "Incomplete identity accepted"
 
+let targetCapture() =
+    let directory=Path.Combine(__SOURCE_DIRECTORY__,"Debug","capture-"+Guid.NewGuid().ToString("N"))
+    Directory.CreateDirectory directory |> ignore
+    try
+        let executable=Path.Combine(directory,"pythonw.exe")
+        let script=Path.Combine(directory,"Mirakl Manager.pyw")
+        File.WriteAllText(executable,"")
+        File.WriteAllText(script,"# fixture")
+        let line=String.concat " " [WorkspaceTargets.quote executable;WorkspaceTargets.quote script;"--workspace";"C"]
+        let captured=WorkspaceTargets.capture executable line None
+        check (captured |> Option.exists(fun target ->
+            target.arguments=[script;"--workspace";"C"] && target.identityArgument=script && target.workingDirectory=directory))
+            "A concrete Python resource was not captured as its reopening target"
+        WorkspaceTargets.validateProgram executable captured.Value
+        check ((WorkspaceTargets.capture executable (WorkspaceTargets.quote executable) None).IsNone)
+            "An executable without a concrete resource became an automatic target"
+        let chrome=Path.Combine(directory,"chrome.exe")
+        File.WriteAllText(chrome,"")
+        check ((WorkspaceTargets.capture chrome (String.concat " " [WorkspaceTargets.quote chrome;"--user-data-dir";WorkspaceTargets.quote directory]) None).IsNone)
+            "A shared-profile application bypassed its verified launch adapter"
+        let folder=Directory.CreateDirectory(Path.Combine(directory,"BenuFarma")).FullName
+        let explorer=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe")
+        let explorerTarget=WorkspaceTargets.capture explorer "" (Some folder)
+        check (explorerTarget |> Option.bind(WorkspaceTargets.explorerFolder explorer)=Some folder)
+            "An observed Explorer folder was not captured"
+        check (explorerTarget |> Option.exists(fun target -> target.arguments=["/n";folder]))
+            "Explorer capture did not require a separate new window"
+        WorkspaceTargets.validateProgram explorer explorerTarget.Value
+        let location=Uri(folder).AbsoluteUri
+        check (Bemo.Win32.ExplorerWindowPath.PathFromLocationUrl(location)=folder)
+            "Explorer's file URL did not round-trip to its filesystem folder"
+        let observed={hwnd=IntPtr 90;pid=9;processStarted=8L;generation=7L}
+        check (WorkspaceTargets.explorerWindowReceiptCurrent [] folder folder observed)
+            "A fresh Explorer window with the requested folder was not accepted"
+        check (not(WorkspaceTargets.explorerWindowReceiptCurrent [observed] folder folder observed))
+            "A pre-existing Explorer window was accepted as a launch receipt"
+    finally Directory.Delete(directory,true)
+
 let main() =
     migration()
     roundTrip()
     coalescedWrites()
     realStorage()
     bindings()
+    targetCapture()
     printfn "PASS: %d workspace identity/persistence assertions; registry is pure, not runtime isolation." assertions
 
 TestInit.run main

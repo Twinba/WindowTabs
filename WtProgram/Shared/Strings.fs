@@ -1242,12 +1242,12 @@ module Strings =
         let openComplete = { en="Open complete workspace"; zh="打开完整工作区"; ja="ワークスペース全体を開く"; ar="فتح مساحة العمل كاملة"; ko="전체 작업 공간 열기" }
         let closeWorkspace = { en="Close workspace"; zh="关闭工作区"; ja="ワークスペースを閉じる"; ar="إغلاق مساحة العمل"; ko="작업 공간 닫기" }
         let restartWorkspace = { en="Restart workspace"; zh="重新启动工作区"; ja="ワークスペースを再起動"; ar="إعادة تشغيل مساحة العمل"; ko="작업 공간 다시 시작" }
-        let specificTargetRequired restarting slot =
-            { en=sprintf "Configure a specific opening target for '%s' before %s this workspace. Restore selected can still arrange windows that are already open." slot (if restarting then "restarting" else "opening")
-              zh=sprintf "在%s此工作区之前，请为“%s”配置特定的打开目标。“恢复所选”仍可排列已打开的窗口。" (if restarting then "重新启动" else "打开") slot
-              ja=sprintf "このワークスペースを%sする前に、「%s」の具体的な起動対象を設定してください。開いているウィンドウは「選択したものを復元」で配置できます。" (if restarting then "再起動" else "開く") slot
-              ar=sprintf "قم بإعداد هدف فتح محدد لـ '%s' قبل %s مساحة العمل هذه. يظل بإمكان 'استعادة المحدد' ترتيب النوافذ المفتوحة." slot (if restarting then "إعادة تشغيل" else "فتح")
-              ko=sprintf "이 작업 공간을 %s하기 전에 '%s'의 구체적인 열기 대상을 설정하세요. 이미 열린 창은 '선택 항목 복원'으로 배치할 수 있습니다." (if restarting then "다시 시작" else "열기") slot }
+        let specificTargetRequired _restarting slot =
+            { en=sprintf "WindowTabs could not capture a specific opening target for '%s'. Reopen that exact window, then update or save the workspace again. Restore selected can still arrange windows that are already open." slot
+              zh=sprintf "WindowTabs 无法捕获“%s”的特定打开目标。请重新打开该窗口，然后再次更新或保存工作区。“恢复所选”仍可排列已打开的窗口。" slot
+              ja=sprintf "WindowTabs は「%s」の具体的な起動対象を取得できませんでした。そのウィンドウを開き直してから、ワークスペースを再度更新または保存してください。開いているウィンドウは「選択したものを復元」で配置できます。" slot
+              ar=sprintf "تعذر على WindowTabs التقاط هدف فتح محدد لـ '%s'. أعد فتح تلك النافذة ثم حدّث مساحة العمل أو احفظها مرة أخرى. يظل بإمكان 'استعادة المحدد' ترتيب النوافذ المفتوحة." slot
+              ko=sprintf "WindowTabs에서 '%s'의 구체적인 열기 대상을 캡처하지 못했습니다. 해당 창을 다시 연 다음 작업 공간을 다시 업데이트하거나 저장하세요. 이미 열린 창은 '선택 항목 복원'으로 배치할 수 있습니다." slot }
         let mergeWorkspace = { en="Update open slots"; zh="更新打开的窗口位"; ja="開いているスロットを更新"; ar="تحديث النوافذ المفتوحة"; ko="열린 슬롯 업데이트" }
         let operationHelp = { en="--workspace-open <name>: open all slots; --workspace-close <name>: request normal closure; --workspace-restart <name>: close then reopen; --workspace-merge <name>: update open slots, retain closed slots."
                               zh="--workspace-open <名称>：打开所有窗口；--workspace-close <名称>：正常关闭；--workspace-restart <名称>：关闭后重新打开；--workspace-merge <名称>：更新打开的窗口并保留关闭的窗口。"
