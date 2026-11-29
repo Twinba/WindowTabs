@@ -654,7 +654,11 @@ let main() =
                 reraise()
         let environmentNames=["VSCODE_DEV";"VSCODE_PORTABLE";"VSCODE_APPDATA";"APPDATA";"USERPROFILE";"LOCALAPPDATA"]
         let originalEnvironment=environmentNames |> List.map(fun name -> name,Environment.GetEnvironmentVariable name)
-        let readEnvironment()=ProcessCommandLine.ReadEnvironmentObserved(Diagnostics.Process.GetCurrentProcess().Id,environmentNames |> List.toArray)
+        let readEnvironment()=
+            use current=Diagnostics.Process.GetCurrentProcess()
+            let started=current.StartTime.ToUniversalTime().Ticks
+            let block=environmentNames |> List.choose(fun name -> Environment.GetEnvironmentVariable(name) |> Option.ofObj |> Option.map(fun value -> name+"="+value)) |> String.concat "\u0000"
+            ProcessCommandLine.ValidateEnvironmentObservation(current.Id,started,current.Id,started,block,environmentNames |> List.toArray)
         let targetProfile=Directory.CreateDirectory(Path.Combine(directory,"implicit target")).FullName
         let appDataRoot=Directory.CreateDirectory(Path.Combine(directory,"implicit appdata")).FullName
         let aliasRoot=Directory.CreateDirectory(Path.Combine(directory,"implicit alias root")).FullName
@@ -829,8 +833,10 @@ let main() =
             let mutable instant = DateTime.UtcNow
             let launches = ResizeArray<SlotId>()
             let mutable externalWindows = []
+            let autoCapture = ref false
             let makeModel readContext = WorkspaceModel(?readProfileContext=readContext,inventory=(fun () -> externalWindows @ (forms |> Seq.filter(fun form -> not form.IsDisposed) |> Seq.map(fun form -> form.Handle) |> Seq.toList)),
                                        identityArguments=(fun hwnd -> identities.[hwnd]),clock=(fun () -> instant),
+                                       captureLaunchTarget=(fun hwnd -> if autoCapture.Value then identities.TryGetValue hwnd |> function | true,args -> Some {arguments=args;identityArgument=args.Head;workingDirectory="";requiresConfirmation=false} | _ -> None else None),
                                        schedule=(fun step -> scheduled.Enqueue step),launchSlot=(fun slot ->
                                            launches.Add slot.slotId.Value
                                            let form = makeForm slot.launchTarget.Value.identityArgument
@@ -893,11 +899,27 @@ let main() =
             check (cForms |> List.forall(fun form -> not form.IsDisposed)) "Manual-binding restart preflight closed windows"
             slots.Head.launchTarget <- None
             model.saveSettings()
-            let mutable missingTarget=""
-            try model.runNamed("C","restart",ignore) with error -> missingTarget<-error.Message
+            check (model.incompleteWorkspaces |> List.exists(fun (ws,missing) -> ws.name="C" && missing |> List.exists(fun slot -> slot.slotId=slots.Head.slotId)))
+                  "A workspace without reopening data was not marked incomplete"
+            let mutable incomplete : WorkspaceRestoreResult option = None
+            model.runNamed("C","restart",fun result -> incomplete<-Some result)
+            let missingTarget=incomplete.Value.failed |> List.map snd |> String.concat "\n"
             check (missingTarget.Contains(slots.Head.name) && missingTarget.Contains(slots.Head.title) && missingTarget.Contains("could not capture a specific opening target") && missingTarget.Contains("save the workspace again") && missingTarget.Contains("Restore selected"))
-                  "Restart without a captured target did not identify the slot and automatic recapture path"
+                  "Restart without a captured target did not return the slot and automatic recapture path"
             check (cForms |> List.forall(fun form -> not form.IsDisposed)) "Failed restart preflight closed a window"
+            let unopened=Workspace(name="Incomplete closed workspace")
+            let unopenedGroup=WorkspaceGroup(name=unopened.name,placement=(OS().windowFromHwnd independent.Handle).placement)
+            let unopenedSlot=WorkspaceWindow(name="missing",title="Missing",processPath=executable,zorder=0)
+            unopenedSlot.matchType<-WorkspaceWindowTitleMatchType.ExactMatch
+            unopenedGroup.addWindow unopenedSlot
+            unopened.addGroup unopenedGroup
+            model.addWorkspace unopened
+            let launchesBefore=launches.Count
+            let mutable unopenedResult : WorkspaceRestoreResult option=None
+            model.runNamed(unopened.name,"open",fun result -> unopenedResult<-Some result)
+            check (unopenedResult.Value.failed.Length=1 && launches.Count=launchesBefore && cForms |> List.forall(fun form -> not form.IsDisposed))
+                  "An incomplete closed workspace launched or touched windows before asking for completion"
+            model.deleteNamed(unopened.workspaceId.Value |> fun (WorkspaceId id) -> id.ToString("D"))
             slots.Head.launchTarget <- target
             model.saveSettings()
             let mutable cancelClose = true
@@ -957,6 +979,9 @@ let main() =
             let misleading=Workspace(name=absentId.ToString("D"))
             model.addWorkspace misleading
             rejects (fun () -> model.openById(WorkspaceId absentId,ignore)) "Missing shortcut ID resolved to a different workspace by name"
+            model.deleteNamed(misleading.workspaceId.Value |> fun (WorkspaceId id) -> id.ToString("D"))
+            check (model.workspaces.list |> List.forall(fun ws -> not(obj.ReferenceEquals(ws,misleading))))
+                  "The incomplete-workspace delete choice did not remove its exact definition"
             let cold = model.restoreOwnedNamed "C"
             check (cold.restored=0 && cold.pending.Length=2 && (WorkspaceRuntime.registry.Owner independent.Handle).IsNone) "Cold restore stole the sole matching pre-existing Codex4 window"
             let badAdapter = WorkspaceModel(inventory=(fun () -> [independent.Handle]),identityArguments=(fun hwnd -> identities.[hwnd]),
@@ -1309,6 +1334,25 @@ let main() =
             check ((volatileQueue.Dequeue())() && volatileResult.Value.pending.Length=1 && volatileResult.Value.restored=0)
                   "A candidate changed between planning and claim was assigned"
             check ((WorkspaceRuntime.registry.Owner volatileHandle).IsNone) "Changed candidate retained a workspace claim"
+            let migrationHandles=(snd workspaces.[0]) |> List.filter(fun form -> not form.IsDisposed) |> List.map(fun form -> form.Handle)
+            let migrationModel=WorkspaceModel(inventory=(fun () -> migrationHandles),identityArguments=(fun hwnd -> identities.[hwnd]),
+                                              captureLaunchTarget=(fun hwnd -> if autoCapture.Value then identities.TryGetValue hwnd |> function | true,args -> Some {arguments=args;identityArgument=args.Head;workingDirectory="";requiresConfirmation=false} | _ -> None else None),
+                                              clock=(fun () -> instant),schedule=(fun step -> scheduled.Enqueue step),
+                                              launchSlot=(fun slot ->
+                                                  launches.Add slot.slotId.Value
+                                                  let form=makeForm slot.launchTarget.Value.identityArgument
+                                                  WindowLaunch(WorkspaceRuntime.stamp(form.Handle).Value)))
+            migrationModel.loadSettings()
+            let migrationWorkspace=migrationModel.workspaces.list |> List.find(fun ws -> ws.name="A")
+            let migrationSlot=(migrationWorkspace.groups.head :?> WorkspaceGroup).windows.head :?> WorkspaceWindow
+            migrationSlot.launchTarget<-None
+            migrationModel.saveSettings()
+            check (migrationModel.incompleteWorkspaces |> List.exists(fun (ws,missing) -> ws.name="A" && missing |> List.exists(fun slot -> slot.slotId=migrationSlot.slotId)))
+                  "A saved workspace without reopening data was not reported as incomplete"
+            autoCapture.Value<-true
+            migrationModel.loadSettings()
+            check (migrationModel.incompleteWorkspaces |> List.forall(fun (ws,_) -> ws.name<>"A"))
+                  "Startup migration did not persist a target from verified live membership"
         finally
             WorkspaceRuntime.registry.Synchronize []
             for info in desktopApi.groups.list |> List.map(fun group -> group :?> GroupInfo) do

@@ -1365,6 +1365,25 @@ type Program(lifetime:LifetimeScope, ?settings:Settings) as this =
         workspaces.loadSettings()
         workspaces
 
+    /// Upgrade every target recoverable from durable live membership, then ask once for definitions
+    /// that cannot be made safe without the user's exact-window decision.
+    member private this.offerIncompleteWorkspaceRepair() =
+        let model : WorkspaceModel = this.readWorkspaces()
+        let rec offer() =
+            match model.incompleteWorkspaces |> List.tryHead with
+            | None -> ()
+            | Some(workspace,slots) ->
+                match WorkspaceDialogs.incomplete None workspace.name slots.Length with
+                | CompleteWorkspace ->
+                    WorkspaceView.requestedWorkspace<-workspace.workspaceId
+                    Services.managerView.show SettingsViewType.LayoutSettings
+                | DeleteWorkspace ->
+                    let (WorkspaceId id)=workspace.workspaceId.Value
+                    model.deleteNamed(id.ToString("D"))
+                    offer()
+                | KeepWorkspace -> ()
+        offer()
+
     /// What a restore did. Windows left out are listed in full with why, and the apps restored,
     /// on a warning that stays to be read.
     member private this.noticeRestored title (result:WorkspaceRestoreResult) =
@@ -1770,6 +1789,7 @@ type Program(lifetime:LifetimeScope, ?settings:Settings) as this =
             Services.desktop.groupExited.Add(fun group -> if sessionMembers.Remove group.hwnd then sessionSoon.Request())
             this.updateTaskSwitcher(Services.settings.getValue("replaceAltTab"))
             this.restoreSessionAtStart()
+            this.offerIncompleteWorkspaceRepair()
             startupRequest |> Option.iter(fun request -> this.execute request |> ignore)
             // Later command lines reach this copy here; each is done on the main thread.
             lifetime.Own(new CommandServer(CommandPipe.name,fun argv -> dispatcher.Send(fun () -> this.execute (CommandLine.parse argv)))) |> ignore

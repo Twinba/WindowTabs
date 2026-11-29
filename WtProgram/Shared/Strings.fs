@@ -1248,6 +1248,16 @@ module Strings =
               ja=sprintf "WindowTabs は「%s」の具体的な起動対象を取得できませんでした。そのウィンドウを開き直してから、ワークスペースを再度更新または保存してください。開いているウィンドウは「選択したものを復元」で配置できます。" slot
               ar=sprintf "تعذر على WindowTabs التقاط هدف فتح محدد لـ '%s'. أعد فتح تلك النافذة ثم حدّث مساحة العمل أو احفظها مرة أخرى. يظل بإمكان 'استعادة المحدد' ترتيب النوافذ المفتوحة." slot
               ko=sprintf "WindowTabs에서 '%s'의 구체적인 열기 대상을 캡처하지 못했습니다. 해당 창을 다시 연 다음 작업 공간을 다시 업데이트하거나 저장하세요. 이미 열린 창은 '선택 항목 복원'으로 배치할 수 있습니다." slot }
+        let incompleteTitle = { en="Incomplete workspace"; zh="工作区不完整"; ja="不完全なワークスペース"; ar="مساحة عمل غير مكتملة"; ko="불완전한 작업 공간" }
+        let incompleteMessage name count =
+            { en=sprintf "'%s' has %d window(s) without safe reopening data. WindowTabs could not reconstruct them automatically. Complete the workspace using the exact open windows, delete it, or keep it for later." name count
+              zh=sprintf "“%s”中有 %d 个窗口缺少安全的重新打开数据。WindowTabs 无法自动重建这些数据。请使用准确的已打开窗口完成工作区、删除工作区，或留待以后处理。" name count
+              ja=sprintf "「%s」には安全に再度開くためのデータがないウィンドウが %d 個あります。WindowTabs は自動的に再構築できませんでした。正確な開いているウィンドウを使って完成するか、削除するか、後で処理してください。" name count
+              ar=sprintf "تحتوي '%s' على %d نافذة بلا بيانات آمنة لإعادة الفتح. تعذر على WindowTabs إعادة بنائها تلقائيًا. أكمل مساحة العمل باستخدام النوافذ المفتوحة المطابقة، أو احذفها، أو احتفظ بها لوقت لاحق." name count
+              ko=sprintf "'%s'에 안전한 다시 열기 데이터가 없는 창이 %d개 있습니다. WindowTabs에서 자동으로 복구하지 못했습니다. 정확히 열린 창을 사용해 작업 공간을 완성하거나 삭제하거나 나중에 처리하세요." name count }
+        let completeWorkspace = { en="Complete workspace"; zh="完成工作区"; ja="ワークスペースを完成"; ar="إكمال مساحة العمل"; ko="작업 공간 완성" }
+        let deleteIncomplete = { en="Delete workspace"; zh="删除工作区"; ja="ワークスペースを削除"; ar="حذف مساحة العمل"; ko="작업 공간 삭제" }
+        let keepForLater = { en="Keep for later"; zh="稍后处理"; ja="後で処理"; ar="الاحتفاظ لوقت لاحق"; ko="나중에 처리" }
         let mergeWorkspace = { en="Update open slots"; zh="更新打开的窗口位"; ja="開いているスロットを更新"; ar="تحديث النوافذ المفتوحة"; ko="열린 슬롯 업데이트" }
         let operationHelp = { en="--workspace-open <name>: open all slots; --workspace-close <name>: request normal closure; --workspace-restart <name>: close then reopen; --workspace-merge <name>: update open slots, retain closed slots."
                               zh="--workspace-open <名称>：打开所有窗口；--workspace-close <名称>：正常关闭；--workspace-restart <名称>：关闭后重新打开；--workspace-merge <名称>：更新打开的窗口并保留关闭的窗口。"

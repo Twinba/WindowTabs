@@ -141,6 +141,16 @@ an unreadable command line or a shared host without a concrete resource remains
 blocked. Adding, binding, merging or recovering a live claimed slot also backfills
 the target, so old definitions can be upgraded without hand-editing JSON.
 
+At startup, catalog loading persists every target that can be recovered from a
+still-current durable window membership. A named workspace that still lacks one
+or more targets is reported as incomplete after discovery: the user can open the
+Workspaces page focused on the first missing slot, complete it from the exact live
+windows, delete that definition, or keep it for later. Opening or restarting such
+a definition returns an incomplete
+result without launching replacements, closing owned windows or raising the former
+blocking preflight error. Coincident executable names or titles alone never repair
+or acquire a slot.
+
 Starting another split from tabs outside an existing parked split extends the
 same pane tree. Repeating the operation for another pair in one group therefore
 keeps the earlier panes instead of replacing them.

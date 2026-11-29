@@ -197,6 +197,8 @@ type WorkspaceView() as this =
     /// Rows are built with the page; a workspace saved before then has none to update.
     let mutable loaded = false
 
+    static member val requestedWorkspace : WorkspaceId option = None with get,set
+
     member this.wm = Cell.cacheProp this <| fun() ->
         let wm = WorkspaceModel()
         wm.init()
@@ -259,7 +261,19 @@ type WorkspaceView() as this =
         // In the order ActionInvoked expects them.
         if not this.wm.isReadOnly then this.list.RowActions <- [EditGlyph;DeleteGlyph]
         loaded <- true
-        this.reload()
+        let requested=WorkspaceView.requestedWorkspace
+        WorkspaceView.requestedWorkspace<-None
+        match requested |> Option.bind(fun id -> this.wm.workspaces.list |> List.tryFind(fun ws -> ws.workspaceId=Some id)) with
+        | Some ws ->
+            let selection = ws.groups.list |> List.tryPick(fun item ->
+                let group=item :?> WorkspaceGroup
+                group.windows.list |> List.tryPick(fun item ->
+                    let slot=item :?> WorkspaceWindow
+                    if slot.launchTarget.IsNone then Some(group,slot) else None))
+            expanded.Add(ws) |> ignore
+            selection |> Option.iter(fun (group,_) -> expanded.Add(group) |> ignore)
+            this.reload(selection |> Option.map(fun (_,slot) -> box slot) |> Option.defaultValue(box ws))
+        | None -> this.reload()
         // A workspace saved by shortcut meanwhile shows here, and is not lost at this page's next save.
         let saved = WorkspaceModel.saved.Subscribe(fun source ->
             if not (obj.ReferenceEquals(source,this.wm)) then

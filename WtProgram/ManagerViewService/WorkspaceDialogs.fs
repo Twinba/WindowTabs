@@ -3,8 +3,39 @@ open System
 open System.Drawing
 open System.Windows.Forms
 
+type IncompleteWorkspaceChoice = CompleteWorkspace | DeleteWorkspace | KeepWorkspace
+
 /// User selections carry observations, not inferred caption identities.
 module WorkspaceDialogs =
+    let incomplete (owner:IWin32Window option) name count =
+        use form = new Form(Text=tr Strings.Workspaces.incompleteTitle,Font=SettingsUi.bodyFont(),
+                            StartPosition=FormStartPosition.CenterScreen,MinimizeBox=false,MaximizeBox=false,
+                            ShowInTaskbar=false,ShowIcon=false,FormBorderStyle=FormBorderStyle.FixedDialog,
+                            AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink)
+        let table = new TableLayoutPanel(AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,
+                                         Padding=Padding(Dpi.scale 22),MaximumSize=Size(Dpi.scale 620,0))
+        let message = new Label(Text=tr (Strings.Workspaces.incompleteMessage name count),AutoSize=true,UseMnemonic=false,
+                                MaximumSize=Size(Dpi.scale 560,0),Margin=Padding(0,0,0,Dpi.scale 18))
+        let buttons = new FlowLayoutPanel(AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+                                          FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Anchor=AnchorStyles.Right)
+        let complete = SettingsUi.button(tr Strings.Workspaces.completeWorkspace)
+        let delete = SettingsUi.button(tr Strings.Workspaces.deleteIncomplete)
+        let later = SettingsUi.button(tr Strings.Workspaces.keepForLater)
+        complete.Kind <- SettingsButtonKind.Primary
+        let mutable result=KeepWorkspace
+        complete.Click.Add(fun _ -> result<-CompleteWorkspace;form.DialogResult<-DialogResult.OK)
+        delete.Click.Add(fun _ -> result<-DeleteWorkspace;form.DialogResult<-DialogResult.OK)
+        later.Click.Add(fun _ -> form.DialogResult<-DialogResult.Cancel)
+        for button in [later;delete;complete] do buttons.Controls.Add button
+        table.Controls.Add message
+        table.Controls.Add buttons
+        form.Controls.Add table
+        form.AcceptButton <- complete
+        form.CancelButton <- later
+        ThemeBinding.watch form (fun () -> SettingsUi.apply form)
+        match owner with Some value -> form.ShowDialog(value) |> ignore | None -> form.ShowDialog() |> ignore
+        result
+
     let pick (owner:IWin32Window) title (items:(string * 'a) list) preview name =
         use form = new Form(Text=title,Font=SettingsUi.bodyFont(),StartPosition=FormStartPosition.CenterParent,
                             MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,ShowIcon=false)

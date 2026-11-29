@@ -54,10 +54,21 @@ $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('WindowTabs-installer-test-' +
 
 function Invoke-InstallerProbe([string[]]$Arguments,[string]$Name) {
     $quoted = $Arguments | ForEach-Object { '"' + $_.Replace('"','\"') + '"' }
-    $process = Start-Process -FilePath $installer -ArgumentList ($quoted -join ' ') -WindowStyle Hidden -PassThru -Wait
-    if ($process.ExitCode -ne 0) { throw "$Name failed with exit code $($process.ExitCode)." }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $installer
+    $start.Arguments = $quoted -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "$Name failed with exit code $($process.ExitCode)." }
+    }
+    finally { $process.Dispose() }
 }
 
+Remove-Item -LiteralPath $verifyReport,$installReport,$uninstallReport -Force -ErrorAction SilentlyContinue
 try {
     Invoke-InstallerProbe @('--verify',$verifyReport) 'Package verification'
     Invoke-InstallerProbe @('--test-install',$testRoot,$installReport) 'Isolated installation'

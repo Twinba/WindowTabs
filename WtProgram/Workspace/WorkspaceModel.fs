@@ -599,7 +599,7 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                     ?identityArguments:IntPtr -> string list, ?readProfileContext:IntPtr -> ProcessCommandLine.Observation,
                     ?readProcessEnvironment:int -> ProcessCommandLine.EnvironmentObservation,
                     ?chromePolicyConfigured:unit -> bool, ?terminalWindowImage:string -> bool,
-                    ?codexWindowImage:string -> bool) as this =
+                    ?codexWindowImage:string -> bool, ?captureLaunchTarget:IntPtr -> WorkspaceLaunchTarget option) as this =
     inherit Dynamic()
     let os = OS()
     let workspaceAddedEvt = Event<_>()
@@ -628,12 +628,12 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
     let codexWindowImage = defaultArg codexWindowImage WorkspaceTargets.isCodexDesktopWindow
     let suppliedLaunchAdapter = launchSlot.IsSome
     let explorerPath hwnd = Bemo.Win32.ExplorerWindowPath.TryGetPath(hwnd) |> Option.ofObj
-    let captureTarget hwnd =
+    let captureTarget = defaultArg captureLaunchTarget (fun hwnd ->
         try
             let window=os.windowFromHwnd hwnd
             let folder=if WorkspaceTargets.isExplorerExecutable window.pid.processPath then explorerPath hwnd else None
             WorkspaceTargets.capture window.pid.processPath window.pid.commandLine folder
-        with _ -> None
+        with _ -> None)
     let launchSlot = defaultArg launchSlot (fun slot ->
         let target = slot.launchTarget |> Option.defaultWith(fun () -> invalidOp "Specific launch target required")
         WorkspaceTargets.validate target
@@ -1196,6 +1196,22 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
         | [ws] -> this.runWorkspace(ws,"open",complete)
         | _ -> invalidOp "Shortcut workspace identity is missing or ambiguous"
 
+    /// Named definitions that cannot yet reopen every slot. Loading first backfills every
+    /// target supported by a still-verifiable persisted membership.
+    member this.incompleteWorkspaces =
+        this.workspaces.list |> List.choose(fun ws ->
+            let missing = ws.groups.list |> List.collect(fun item ->
+                (item :?> WorkspaceGroup).windows.list |> List.map(fun item -> item :?> WorkspaceWindow)
+                |> List.filter(fun slot -> slot.launchTarget.IsNone))
+            if ws.workspaceId.IsSome && not missing.IsEmpty then Some(ws,missing) else None)
+
+    member this.deleteNamed(name:string) =
+        if readOnly then invalidOp "Workspace catalog is read-only"
+        let ws=this.named name
+        _workspaces.Remove(ws) |> ignore
+        this.saveSettings()
+        this.confirmCatalog()
+
     member private this.runWorkspace(ws:Workspace,operation:string,complete:WorkspaceRestoreResult -> unit) =
         if not(List.contains operation ["open";"close";"restart"]) then invalidArg "operation" "Unknown workspace operation"
         if readOnly then invalidOp "Workspace catalog is read-only"
@@ -1222,12 +1238,15 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
             let current = (WorkspaceCatalogAccess.get Services.settings).Read() |> WorkspaceDocument.fingerprint
             catalogRevision=Some current
         let slots = ws.groups.list |> List.collect(fun item -> (item :?> WorkspaceGroup).windows.list |> List.map(fun item -> item :?> WorkspaceWindow))
+        let targetFailure (slot:WorkspaceWindow) =
+            let label =
+                if String.IsNullOrWhiteSpace slot.title || String.Equals(slot.name,slot.title,StringComparison.OrdinalIgnoreCase) then slot.name
+                else slot.name+" — "+slot.title
+            tr (Strings.Workspaces.specificTargetRequired (operation="restart") label)
+        let incompleteResult (missing:WorkspaceWindow list) =
+            {latest with pending=[];missing=[];failed=latest.failed@(missing |> List.map(fun slot -> slot.name,targetFailure slot))}
         let validateTarget (slot:WorkspaceWindow) =
-            let target = slot.launchTarget |> Option.defaultWith(fun () ->
-                let label =
-                    if String.IsNullOrWhiteSpace slot.title || String.Equals(slot.name,slot.title,StringComparison.OrdinalIgnoreCase) then slot.name
-                    else slot.name+" — "+slot.title
-                invalidOp (tr (Strings.Workspaces.specificTargetRequired (operation="restart") label)))
+            let target = slot.launchTarget |> Option.defaultWith(fun () -> invalidOp (targetFailure slot))
             WorkspaceTargets.absolutePath slot.processPath |> ignore
             if target.workingDirectory<>"" then WorkspaceTargets.absolutePath target.workingDirectory |> ignore
             WorkspaceTargets.validate target
@@ -1360,11 +1379,16 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
         let startOpen() =
             latest <- this.restoreWorkspace(ws,strict=true)
             let pending = latest.pending |> List.map snd
+            let incomplete = pending |> List.filter(fun slot -> slot.launchTarget.IsNone)
             // Complete preflight before any singleton application can be contacted.
-            if (pending |> List.filter(fun slot -> slot.launchTarget |> Option.bind WorkspaceTargets.codexThreadId |> Option.isSome)).Length>1 then
+            if not incomplete.IsEmpty then
+                checkpoint "incomplete"
+                finish (incompleteResult incomplete)
+            elif (pending |> List.filter(fun slot -> slot.launchTarget |> Option.bind WorkspaceTargets.codexThreadId |> Option.isSome)).Length>1 then
                 invalidOp "More than one missing Codex thread cannot be opened without explicit window targeting"
-            pending |> List.iter validateTarget
-            for slot in pending do
+            else
+              pending |> List.iter validateTarget
+              for slot in pending do
                 try
                     if not(stable()) then invalidOp "Workspace changed before launch"
                     validateTarget slot
@@ -1398,34 +1422,41 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                         operationReceipts.Add id |> ignore
                         profile |> Option.iter(fun witness -> launchProfiles.[id] <- witness)
                 with error -> latest <- {latest with failed=latest.failed@[(slot.name,error.Message)]}
-            let deadline = now().AddSeconds 15.0
-            schedule(fun () ->
-                if finished then true else
-                try
-                    if not(stable()) then fail "Workspace changed during open"; true
-                    else
-                        let next = this.retry latest
-                        latest <- latest.Then(next,[])
-                        if latest.pending.IsEmpty || now()>=deadline then
-                            checkpoint (if latest.pending.IsEmpty && latest.failed.IsEmpty then "completed" else "incomplete")
-                            finish latest
-                            true
-                        else false
-                with error -> fail error.Message; true)
+              let deadline = now().AddSeconds 15.0
+              schedule(fun () ->
+                  if finished then true else
+                  try
+                      if not(stable()) then fail "Workspace changed during open"; true
+                      else
+                          let next = this.retry latest
+                          latest <- latest.Then(next,[])
+                          if latest.pending.IsEmpty || now()>=deadline then
+                              checkpoint (if latest.pending.IsEmpty && latest.failed.IsEmpty then "completed" else "incomplete")
+                              finish latest
+                              true
+                          else false
+                  with error -> fail error.Message; true)
         try
             if not(stable()) then invalidOp "Workspace changed; reload before operating"
-            if operation="restart" then
+            let liveSlots=WorkspaceRuntime.registry.Snapshot workspace |> List.map(fun claim -> claim.slot.slot) |> Set.ofList
+            let incomplete =
+                if operation="restart" then slots |> List.filter(fun slot -> slot.launchTarget.IsNone)
+                elif operation="open" then slots |> List.filter(fun slot -> slot.launchTarget.IsNone && not(liveSlots.Contains slot.slotId.Value))
+                else []
+            if not incomplete.IsEmpty then finish (incompleteResult incomplete)
+            else
+              if operation="restart" then
                 // Validate every desired slot before closing even one window.
                 if (slots |> List.filter(fun slot -> slot.launchTarget |> Option.bind WorkspaceTargets.codexThreadId |> Option.isSome)).Length>1 then
                     invalidOp "More than one Codex thread cannot be restarted without explicit window targeting"
                 slots |> List.iter(fun slot ->
                     validateTarget slot
                     if not(WorkspaceTargets.automaticTarget slot.processPath slot.launchTarget.Value) then invalidOp "Restart needs a verified per-window adapter; configure or bind the opened window explicitly")
-            checkpoint "prepared"
-            Services.program.suspendTabMonitoring()
-            suspended <- true
-            if operation="open" then startOpen()
-            else
+              checkpoint "prepared"
+              Services.program.suspendTabMonitoring()
+              suspended <- true
+              if operation="open" then startOpen()
+              else
                 let unresolved = ResizeArray<Dynamic>()
                 let saved = ws.children.map(fun group -> group,(group?windows : List2<Dynamic>))
                 this.resolveOwned(ws,saved,unresolved.Add) |> ignore
@@ -1575,7 +1606,7 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                         match captureTarget claim.window.hwnd with
                         | Some target -> slot.launchTarget<-Some target; enriched<-true
                         | None -> ()
-            if enriched then this.saveSettings()
+            if enriched then this.saveSettings(); this.confirmCatalog()
         if not warnings.IsEmpty then
             Alert.show AlertKind.Warning (tr Strings.Workspaces.dataWarnings) (String.concat "\n" (warnings |> List.truncate 8))
 

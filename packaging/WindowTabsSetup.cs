@@ -80,6 +80,12 @@ internal static class WindowTabsSetup
         }
         catch (Exception error)
         {
+            if (args.Length >= 2 && (args[0] == "--verify" || args[0] == "--test-install" || args[0] == "--test-uninstall"))
+            {
+                try { File.WriteAllText(args[args.Length - 1], "INSTALLER_PROBE_FAILED\r\n" + error); }
+                catch (Exception) { }
+                return 1;
+            }
             MessageBox.Show(
                 Text("Setup failed:\r\n", "安装失败：\r\n", "セットアップに失敗しました:\r\n", "فشل الإعداد:\r\n", "설치 실패:\r\n", "Installazione non riuscita:\r\n") + error.Message,
                 Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
