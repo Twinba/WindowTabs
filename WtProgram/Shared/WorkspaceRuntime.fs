@@ -17,6 +17,8 @@ type WorkspaceLaunchReceipt =
     | CodexThreadLaunch of previous:WorkspaceWindowInstance list * threadId:Guid
     | ExplorerRequest of folder:string
     | ExplorerWindowLaunch of previous:WorkspaceWindowInstance list * folder:string
+    | ShortcutRequest of shortcut:string
+    | ShortcutWindowLaunch of previous:WorkspaceWindowInstance list * shortcut:string
     | WindowLaunch of WorkspaceWindowInstance
 
 module WorkspaceTargets =
@@ -40,8 +42,21 @@ module WorkspaceTargets =
                 result.Append character |> ignore
                 slashes <- 0
         result.Append('\\',slashes*2).Append('"').ToString()
+    let directExecutable executable (target:WorkspaceLaunchTarget) =
+        target.arguments.IsEmpty && IO.Path.IsPathRooted target.identityArgument &&
+        String.Equals(Bemo.Win32.WorkspaceProfilePath.ResolveFile executable,
+                      Bemo.Win32.WorkspaceProfilePath.ResolveFile target.identityArgument,
+                      StringComparison.OrdinalIgnoreCase)
+    let shortcutPath (target:WorkspaceLaunchTarget) =
+        match target.arguments with
+        | [shortcut;identity] when target.identityArgument=identity && target.workingDirectory=IO.Path.GetDirectoryName shortcut &&
+                          IO.Path.IsPathRooted shortcut && IO.Path.GetExtension(shortcut).Equals(".lnk",StringComparison.OrdinalIgnoreCase) -> Some shortcut
+        | _ -> None
     let validate (target:WorkspaceLaunchTarget) =
-        if String.IsNullOrWhiteSpace target.identityArgument || not(List.contains target.identityArgument target.arguments) ||
+        let direct =
+            target.arguments.IsEmpty && IO.Path.IsPathRooted target.identityArgument &&
+            IO.File.Exists target.identityArgument
+        if String.IsNullOrWhiteSpace target.identityArgument || (not direct && not(List.contains target.identityArgument target.arguments)) ||
            target.arguments |> List.exists(fun value -> isNull value || value.Contains("\u0000")) then
             invalidArg "target" "A launch target needs an explicit identity argument present in its arguments"
     let matches path title target candidatePath candidateTitle candidateArguments =
@@ -49,7 +64,7 @@ module WorkspaceTargets =
         List.contains target.identityArgument candidateArguments
     let matchesWindowReceipt path target candidatePath candidateArguments =
         String.Equals(path,candidatePath,StringComparison.OrdinalIgnoreCase) &&
-        List.contains target.identityArgument candidateArguments
+        (directExecutable path target || List.contains target.identityArgument candidateArguments)
     let matchesProcessReceipt path title target candidatePath candidateTitle candidateArguments =
         let documentTitles =
             if IO.Path.GetFileName(path).Equals("notepad++.exe",StringComparison.OrdinalIgnoreCase) &&
@@ -68,6 +83,10 @@ module WorkspaceTargets =
     let explorerWindowReceiptCurrent previous expectedFolder actualFolder observed =
         not(List.contains observed previous) && not(String.IsNullOrWhiteSpace actualFolder) &&
         (Bemo.Win32.WorkspaceProfilePath.ObserveDirectory expectedFolder).SameAs(Bemo.Win32.WorkspaceProfilePath.ObserveDirectory actualFolder)
+    let shortcutWindowReceiptCurrent previous expectedPath expectedTitle target candidatePath candidateTitle candidateArguments observed =
+        candidateTitle=expectedTitle && not(List.contains observed previous) &&
+        String.Equals(IO.Path.GetFileName expectedPath,IO.Path.GetFileName candidatePath,StringComparison.OrdinalIgnoreCase) &&
+        List.contains target.identityArgument candidateArguments
     let absolutePath (path:string) =
         let drive = not(String.IsNullOrWhiteSpace path) && path.Length>=3 && Char.IsLetter(path.[0]) && path.[1]=':' && (path.[2]='\\' || path.[2]='/')
         let unc = not(String.IsNullOrWhiteSpace path) && path.StartsWith(@"\\") && (path.Substring(2).Split([|'\\';'/'|],StringSplitOptions.RemoveEmptyEntries).Length>=2)
@@ -128,6 +147,10 @@ module WorkspaceTargets =
         match IO.Path.GetFileName(executable).ToLowerInvariant() with "wt.exe" | "windowsterminal.exe" -> true | _ -> false
     let isExplorerExecutable executable =
         IO.Path.GetFileName(executable).Equals("explorer.exe",StringComparison.OrdinalIgnoreCase)
+    let isScriptHost executable =
+        ["python.exe";"pythonw.exe";"py.exe";"node.exe";"dotnet.exe";"java.exe";"javaw.exe"
+         "cmd.exe";"powershell.exe";"pwsh.exe";"wscript.exe";"cscript.exe";"rundll32.exe"]
+        |> List.contains (IO.Path.GetFileName(executable).ToLowerInvariant())
     let terminalImageMetadata executable original product company =
         IO.Path.GetFileName(executable).Equals("WindowsTerminal.exe",StringComparison.OrdinalIgnoreCase) &&
         String.Equals(original,"WindowsTerminal.exe",StringComparison.OrdinalIgnoreCase) &&
@@ -226,6 +249,17 @@ module WorkspaceTargets =
         let folder=absolutePath folder
         if not(IO.Directory.Exists folder) then invalidArg "folder" "Explorer folder is unavailable"
         {arguments=["/n";folder];workingDirectory="";identityArgument=folder;requiresConfirmation=false}
+    let shortcut path identity =
+        let path=absolutePath path
+        let identity=absolutePath identity
+        if not(IO.File.Exists path) || not(IO.Path.GetExtension(path).Equals(".lnk",StringComparison.OrdinalIgnoreCase)) then
+            invalidArg "path" "An existing Windows shortcut is required"
+        if not(IO.File.Exists identity) then invalidArg "identity" "The shortcut needs an existing script identity"
+        {arguments=[path;identity];workingDirectory=IO.Path.GetDirectoryName path;identityArgument=identity;requiresConfirmation=false}
+    let preferredShortcut executable target =
+        if isScriptHost executable && IO.Path.IsPathRooted target.identityArgument && IO.File.Exists target.identityArgument then
+            Bemo.Win32.WorkspaceShortcut.FindLauncherForResource(target.identityArgument) |> Option.ofObj |> Option.map(fun link -> shortcut link target.identityArgument)
+        else None
     let explorerFolder executable target =
         match target.arguments with
         | ["/n";folder] when isExplorerExecutable executable && target.identityArgument=folder && target.workingDirectory="" -> Some folder
@@ -262,6 +296,16 @@ module WorkspaceTargets =
         | [address] when target.identityArgument=address && target.workingDirectory="" -> parseCodexThread address
         | _ -> None
 
+    /// A verified standalone GUI image can be reopened without inventing a document or
+    /// project identity. Shared hosts and applications with dedicated adapters stay explicit.
+    let standaloneExecutable executable =
+        let app=IO.Path.GetFileName(executable).ToLowerInvariant()
+        if isScriptHost executable || isVsCodeExecutable executable || isChromeExecutable executable ||
+           isTerminalLauncher executable || isExplorerExecutable executable || app="chatgpt.exe" || app="notepad++.exe" then None
+        elif IO.Path.IsPathRooted executable && IO.File.Exists executable then
+            Some {arguments=[];identityArgument=executable;workingDirectory=IO.Path.GetDirectoryName executable;requiresConfirmation=false}
+        else None
+
     let terminalArguments target =
         let args=target.arguments
         let documentedTail tail =
@@ -295,7 +339,12 @@ module WorkspaceTargets =
             let resource = tail |> List.tryFind(fun value ->
                 try IO.Path.IsPathRooted value && (IO.File.Exists value || IO.Directory.Exists value)
                 with _ -> false)
-            match IO.Path.GetFileName(executable).ToLowerInvariant(),resource with
+            let app = IO.Path.GetFileName(executable).ToLowerInvariant()
+            let verifiedBare =
+                match parsed with
+                | [image] when String.Equals(IO.Path.GetFileName image,IO.Path.GetFileName executable,StringComparison.OrdinalIgnoreCase) -> true
+                | _ -> false
+            match app,resource with
             | ("code.exe" | "code-insiders.exe"),Some project ->
                 try isolatedProfileArguments tail |> Option.map(fun profile -> vsCode project profile)
                 with _ -> None
@@ -305,6 +354,7 @@ module WorkspaceTargets =
                 Some {arguments=tail;identityArgument=identity
                       workingDirectory=(if IO.File.Exists identity then IO.Path.GetDirectoryName identity else "")
                       requiresConfirmation=false}
+            | _,None when verifiedBare -> standaloneExecutable executable
             | _ -> None
     let withTerminalReceiptTitle title target =
         match terminalArguments target with
@@ -332,10 +382,12 @@ module WorkspaceTargets =
             require ((args |> List.filter(fun arg -> arg="--window" || arg="-w" || arg.StartsWith("--window=") || (arg.StartsWith("-w") && not(arg.StartsWith("--"))))).Length=1)
         | "chatgpt.exe" ->
             require (isCodexDesktopWindow executable && (codexThreadId target).IsSome && args.Length=1)
+        | _ when shortcutPath target |> Option.exists IO.File.Exists -> ()
         | _ ->
-            require (IO.Path.IsPathRooted target.identityArgument &&
-                     (IO.File.Exists target.identityArgument || IO.Directory.Exists target.identityArgument) &&
-                     not args.IsEmpty)
+            require (directExecutable executable target ||
+                     (IO.Path.IsPathRooted target.identityArgument &&
+                      (IO.File.Exists target.identityArgument || IO.Directory.Exists target.identityArgument) &&
+                      not args.IsEmpty))
 
 /// Decode only documented target builders; custom targets remain unchanged until edited.
 module WorkspaceTargetEditor =
@@ -343,6 +395,7 @@ module WorkspaceTargetEditor =
         let executable = IO.Path.GetFileName(executable).ToLowerInvariant()
         match target with
         | None -> (if executable="chatgpt.exe" then 7 elif executable.Contains("chrome") then 1 elif executable.Contains("notepad++") then 3 elif executable.Contains("terminal") || executable="wt.exe" then 5 else 0),"","",""
+        | Some target when (WorkspaceTargets.shortcutPath target).IsSome -> 8,(WorkspaceTargets.shortcutPath target).Value,"",""
         | Some target ->
             let args = target.arguments
             let after flag = args |> List.tryFindIndex((=) flag) |> Option.bind(fun index -> args |> List.tryItem(index+1)) |> Option.defaultValue ""

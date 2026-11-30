@@ -135,14 +135,31 @@ Windows exposes a concrete identity. Explorer windows use the folder reported by
 the Shell window object and reopen it with Explorer's new-window option so a reused
 window cannot satisfy the receipt. Direct processes such as `pythonw.exe` retain their exact
 argument list only when it contains an absolute existing file or directory; that
-resource becomes the identity checked on the launched process and window. VS Code
-and Notepad++ are normalized through their existing verified builders. A bare EXE,
-an unreadable command line or a shared host without a concrete resource remains
-blocked. Adding, binding, merging or recovering a live claimed slot also backfills
-the target, so old definitions can be upgraded without hand-editing JSON.
+resource becomes the identity checked on the launched process and window. A standalone
+program whose verified command line contains only its image path instead retains that
+exact absolute executable as an argument-free direct target. It is assigned only from
+the newly started process receipt, never from an existing matching executable or title.
+When a script lives in a folder with an adjacent, same-named Windows `.lnk` and that
+shortcut verifiably references an existing launcher inside the script folder, the Shell
+shortcut is retained as the preferred launcher. This preserves virtual-environment and
+dependency setup performed by VBS/CMD wrappers instead of bypassing it by invoking the
+observed interpreter directly. The target retains the original script identity. Assignment
+requires a fresh exact-title window that was absent from the pre-launch inventory, the same
+host image family and the same script argument; a wrong-image, wrong-script or pre-existing
+lookalike is not acquired.
+VS Code and Notepad++ are normalized through their existing verified builders. An
+unreadable command line or a shared host without a concrete resource remains blocked.
+Adding, binding, merging or recovering a live claimed slot also backfills the target,
+so old definitions can be upgraded without hand-editing JSON.
 
 At startup, catalog loading persists every target that can be recovered from a
-still-current durable window membership. A named workspace that still lacks one
+still-current durable window membership. It also upgrades an existing closed slot
+whose exact executable is a standalone application (for example `start.exe`) to an
+argument-free direct target. Shared interpreters and hosts such as `pythonw.exe`,
+Node, Java, shells, VS Code, browsers and Terminal are excluded from this shortcut:
+their saved script, document, project, folder, profile or URL remains mandatory.
+Explorer continues to reopen the exact saved folder with its dedicated adapter.
+A named workspace that still lacks one
 or more targets is reported as incomplete after discovery: the user can open the
 Workspaces page focused on the first missing slot, complete it from the exact live
 windows, delete that definition, or keep it for later. Opening or restarting such

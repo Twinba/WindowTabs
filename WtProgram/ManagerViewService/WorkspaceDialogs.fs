@@ -81,7 +81,7 @@ module WorkspaceDialogs =
         table.ColumnStyles.Add(ColumnStyle(SizeType.Percent,65.0f)) |> ignore
         let kinds = new ComboBox(DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill)
         // Brand/format names, independent of the interface language.
-        kinds.Items.AddRange([|"VS Code";"Chrome";"ChatGPT (Chrome)";"Notepad++";tr Strings.Workspaces.notepadSession;"Windows Terminal";"Codex CLI (Windows Terminal)";"Codex desktop thread"|] |> Array.map box)
+        kinds.Items.AddRange([|"VS Code";"Chrome";"ChatGPT (Chrome)";"Notepad++";tr Strings.Workspaces.notepadSession;"Windows Terminal";"Codex CLI (Windows Terminal)";"Codex desktop thread";tr Strings.Workspaces.windowsShortcut|] |> Array.map box)
         let fields = Array.init 5 (fun _ -> new TextBox(Dock=DockStyle.Fill))
         let labels = [|Strings.Workspaces.executable;Strings.Workspaces.resource;Strings.Workspaces.profile;Strings.Workspaces.startFolder;Strings.Common.title|]
                      |> Array.map(fun text -> new Label(Text=tr text,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false))
@@ -132,7 +132,10 @@ module WorkspaceDialogs =
                       | 4 -> WorkspaceTargets.notepadPlusPlus resource true
                       | 5 -> WorkspaceTargets.terminal directory profile
                       | 6 -> WorkspaceTargets.codexSession directory profile resource
-                      | _ -> WorkspaceTargets.codexThread resource
+                      | 7 -> WorkspaceTargets.codexThread resource
+                      | _ ->
+                          let identity = slot.launchTarget |> Option.map(fun target -> target.identityArgument) |> Option.defaultValue ""
+                          WorkspaceTargets.shortcut resource identity
                 saveTarget(fields.[0].Text.Trim(),fields.[4].Text,target)
                 form.DialogResult <- DialogResult.OK
             with error -> Alert.show AlertKind.Warning (tr Strings.Workspaces.invalidSetting) error.Message)

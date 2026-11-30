@@ -633,6 +633,7 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
             let window=os.windowFromHwnd hwnd
             let folder=if WorkspaceTargets.isExplorerExecutable window.pid.processPath then explorerPath hwnd else None
             WorkspaceTargets.capture window.pid.processPath window.pid.commandLine folder
+            |> Option.map(fun target -> WorkspaceTargets.preferredShortcut window.pid.processPath target |> Option.defaultValue target)
         with _ -> None)
     let launchSlot = defaultArg launchSlot (fun slot ->
         let target = slot.launchTarget |> Option.defaultWith(fun () -> invalidOp "Specific launch target required")
@@ -647,6 +648,13 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
             let folder=(WorkspaceTargets.explorerFolder slot.processPath target).Value
             Diagnostics.Process.Start(Diagnostics.ProcessStartInfo(slot.processPath,String.concat " " (target.arguments |> List.map WorkspaceTargets.quote),UseShellExecute=false)) |> ignore
             ExplorerRequest folder
+        | None when (WorkspaceTargets.shortcutPath target).IsSome ->
+            let shortcut=(WorkspaceTargets.shortcutPath target).Value
+            let start=Diagnostics.ProcessStartInfo(shortcut)
+            start.UseShellExecute<-true
+            start.WorkingDirectory<-target.workingDirectory
+            Diagnostics.Process.Start start |> ignore
+            ShortcutRequest shortcut
         | None ->
             let terminalTitle = if WorkspaceTargets.isTerminalLauncher slot.processPath then Some("WindowTabs-"+Guid.NewGuid().ToString("N")) else None
             let arguments=terminalTitle |> Option.map(fun title -> WorkspaceTargets.withTerminalReceiptTitle title target) |> Option.defaultValue target.arguments
@@ -795,6 +803,8 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                                 | ExplorerWindowLaunch(previous,folder),Some observed ->
                                     WorkspaceTargets.isExplorerExecutable window.pid.processPath &&
                                     WorkspaceTargets.explorerWindowReceiptCurrent previous folder (defaultArg (explorerPath hwnd) "") observed
+                                | ShortcutWindowLaunch(previous,_),Some observed ->
+                                    WorkspaceTargets.shortcutWindowReceiptCurrent previous slot.processPath slot.title target window.pid.processPath window.text (identityArguments hwnd) observed
                                 | WindowLaunch expected,Some observed -> observed=expected
                                 | _ -> false
                             authorized &&
@@ -804,7 +814,8 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                             | TerminalWindowLaunch _ -> true // Authorization above binds a fresh official Terminal window to its unguessable title.
                             | CodexThreadLaunch _ -> true // The official deep link and a sole fresh Codex window form the receipt.
                             | ExplorerWindowLaunch _ -> true // Authorization above binds a fresh Explorer window to its observed folder.
-                            | TerminalLaunch _ | CodexThreadRequest _ | ExplorerRequest _ -> false
+                            | ShortcutWindowLaunch _ -> true // Exact Shell link plus a sole fresh exact-title window form the receipt.
+                            | TerminalLaunch _ | CodexThreadRequest _ | ExplorerRequest _ | ShortcutRequest _ -> false
                         with _ -> false
                     | _ -> false
             | _ -> false
@@ -832,7 +843,10 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                                 | TerminalWindowLaunch(previous,title) -> WorkspaceTargets.terminalWindowReceiptCurrent previous title (os.windowFromHwnd(hwnd).text) observation
                                 | CodexThreadLaunch(previous,_) -> WorkspaceTargets.codexThreadReceiptCurrent previous observation && codexWindowImage (os.windowFromHwnd(hwnd).pid.processPath)
                                 | ExplorerWindowLaunch(previous,folder) -> WorkspaceTargets.explorerWindowReceiptCurrent previous folder (defaultArg (explorerPath hwnd) "") observation
-                                | TerminalLaunch _ | CodexThreadRequest _ | ExplorerRequest _ -> false
+                                | ShortcutWindowLaunch(previous,_) ->
+                                    let window=os.windowFromHwnd hwnd
+                                    WorkspaceTargets.shortcutWindowReceiptCurrent previous slot.processPath slot.title slot.launchTarget.Value window.pid.processPath window.text (identityArguments hwnd) observation
+                                | TerminalLaunch _ | CodexThreadRequest _ | ExplorerRequest _ | ShortcutRequest _ -> false
                                 | WindowLaunch window -> window=observation
                             let image=(os.windowFromHwnd hwnd).pid.processImage
                             let actual=WorkspaceTargets.isolatedProfileArguments (identityArguments hwnd)
@@ -1002,7 +1016,10 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                 if slot.launchTarget.IsNone then
                     match captureTarget claim.window.hwnd with
                     | Some target -> slot.launchTarget<-Some target; enriched<-true
-                    | None -> ()
+                    | None ->
+                        match WorkspaceTargets.standaloneExecutable slot.processPath with
+                        | Some target -> slot.launchTarget<-Some target; enriched<-true
+                        | None -> ()
             if enriched then this.saveSettings(); this.confirmCatalog()
             result
         finally WorkspaceRuntime.endOperation ws.workspaceId.Value
@@ -1408,6 +1425,8 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                     | CodexThreadLaunch _ -> invalidOp "Codex thread window receipts are created only by the verified deep-link adapter"
                     | ExplorerRequest folder when WorkspaceTargets.explorerFolder slot.processPath slot.launchTarget.Value<>Some folder -> invalidOp "Invalid Explorer folder launch receipt"
                     | ExplorerWindowLaunch _ -> invalidOp "Explorer window receipts are created only by the verified folder adapter"
+                    | ShortcutRequest shortcut when WorkspaceTargets.shortcutPath slot.launchTarget.Value<>Some shortcut -> invalidOp "Invalid Windows shortcut launch receipt"
+                    | ShortcutWindowLaunch _ -> invalidOp "Shortcut window receipts are created only by the verified Shell-link adapter"
                     | _ ->
                         let receipt =
                             match rawReceipt with
@@ -1416,6 +1435,7 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                             | TerminalLaunch title -> TerminalWindowLaunch(before |> List.choose snd,title)
                             | CodexThreadRequest thread -> CodexThreadLaunch(before |> List.choose snd,thread)
                             | ExplorerRequest folder -> ExplorerWindowLaunch(before |> List.choose snd,folder)
+                            | ShortcutRequest shortcut -> ShortcutWindowLaunch(before |> List.choose snd,shortcut)
                             | other -> other
                         let id = slot.slotId.Value
                         receipts.[id] <- receipt
@@ -1606,6 +1626,18 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                         match captureTarget claim.window.hwnd with
                         | Some target -> slot.launchTarget<-Some target; enriched<-true
                         | None -> ()
+                for groupItem in ws.groups.list do
+                    for slotItem in (groupItem :?> WorkspaceGroup).windows.list do
+                        let slot=slotItem :?> WorkspaceWindow
+                        match slot.launchTarget with
+                        | Some target ->
+                            match WorkspaceTargets.preferredShortcut slot.processPath target with
+                            | Some preferred when preferred<>target -> slot.launchTarget<-Some preferred; enriched<-true
+                            | _ -> ()
+                        | None ->
+                            match WorkspaceTargets.standaloneExecutable slot.processPath with
+                            | Some target -> slot.launchTarget<-Some target; enriched<-true
+                            | None -> ()
             if enriched then this.saveSettings(); this.confirmCatalog()
         if not warnings.IsEmpty then
             Alert.show AlertKind.Warning (tr Strings.Workspaces.dataWarnings) (String.concat "\n" (warnings |> List.truncate 8))

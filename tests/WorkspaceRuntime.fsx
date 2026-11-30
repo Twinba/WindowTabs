@@ -621,6 +621,60 @@ let main() =
     rejects (fun () -> WorkspaceTargets.validateProgram @"C:\Apps\ChatGPT.exe" code) "VS Code arguments were allowed for an unverified native chat executable"
     WorkspaceTargets.validateProgram @"C:\Apps\wt.exe" terminal
     WorkspaceTargets.validateProgram @"C:\Apps\wt.exe" {terminal with requiresConfirmation=true}
+    let directExecutable=Diagnostics.Process.GetCurrentProcess().MainModule.FileName
+    let directTarget=WorkspaceTargets.capture directExecutable (WorkspaceTargets.quote directExecutable) None |> Option.get
+    check (directTarget.arguments.IsEmpty && directTarget.identityArgument=directExecutable &&
+           directTarget.workingDirectory=Path.GetDirectoryName directExecutable && not directTarget.requiresConfirmation)
+          "A verified argument-free executable was not captured as a direct launch target"
+    WorkspaceTargets.validate directTarget
+    WorkspaceTargets.validateProgram directExecutable directTarget
+    check (WorkspaceTargets.directExecutable directExecutable directTarget &&
+           WorkspaceTargets.matchesProcessReceipt directExecutable "Direct tool" directTarget directExecutable "Direct tool" [])
+          "A causal receipt could not bind the newly launched direct executable"
+    check (not(WorkspaceTargets.matchesProcessReceipt directExecutable "Direct tool" directTarget directExecutable "Other window" []) &&
+           not(WorkspaceTargets.matchesProcessReceipt directExecutable "Direct tool" directTarget @"C:\Other\start.exe" "Direct tool" []))
+          "A direct executable target accepted an unrelated title or image"
+    rejects (fun () -> WorkspaceTargets.validateProgram @"C:\Other\start.exe" directTarget)
+            "A direct launch target was accepted for a different executable"
+    let targetDirectory=Path.Combine(__SOURCE_DIRECTORY__,"Debug","workspace-targets-"+Guid.NewGuid().ToString("N"))
+    Directory.CreateDirectory targetDirectory |> ignore
+    let sharedHost=Path.Combine(targetDirectory,"pythonw.exe")
+    File.Copy(directExecutable,sharedHost,true)
+    check ((WorkspaceTargets.standaloneExecutable sharedHost).IsNone &&
+           (WorkspaceTargets.capture sharedHost (WorkspaceTargets.quote sharedHost) None).IsNone)
+          "A shared interpreter was captured without its script identity"
+    check ((WorkspaceTargets.capture directExecutable (WorkspaceTargets.quote directExecutable+" --unknown") None).IsNone)
+          "An unverified argument was treated as an argument-free direct launch"
+    let shortcutDirectory=Path.Combine(targetDirectory,"ShortcutTool")
+    Directory.CreateDirectory shortcutDirectory |> ignore
+    let shortcutResource=Path.Combine(shortcutDirectory,"app.pyw")
+    let shortcutWrapper=Path.Combine(shortcutDirectory,"Start ShortcutTool.vbs")
+    File.WriteAllText(shortcutResource,"# synthetic")
+    File.WriteAllText(shortcutWrapper,"' synthetic")
+    let shortcutFile=Path.Combine(targetDirectory,"ShortcutTool.lnk")
+    let shellType=Type.GetTypeFromProgID("WScript.Shell",true)
+    let shell=Activator.CreateInstance shellType
+    try
+        let link=shellType.InvokeMember("CreateShortcut",Reflection.BindingFlags.InvokeMethod,null,shell,[|box shortcutFile|])
+        try
+            let set name value=link.GetType().InvokeMember(name,Reflection.BindingFlags.SetProperty,null,link,[|box value|]) |> ignore
+            set "TargetPath" (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"wscript.exe"))
+            set "Arguments" (WorkspaceTargets.quote shortcutWrapper)
+            link.GetType().InvokeMember("Save",Reflection.BindingFlags.InvokeMethod,null,link,null) |> ignore
+        finally Marshal.ReleaseComObject link |> ignore
+    finally Marshal.ReleaseComObject shell |> ignore
+    let scriptTarget={arguments=[shortcutResource];workingDirectory=shortcutDirectory;identityArgument=shortcutResource;requiresConfirmation=false}
+    let preferred=WorkspaceTargets.preferredShortcut sharedHost scriptTarget |> Option.get
+    check (WorkspaceTargets.shortcutPath preferred=Some shortcutFile && WorkspaceTargetEditor.values directExecutable (Some preferred)=(8,shortcutFile,"","") &&
+           WorkspaceTargets.shortcutWindowReceiptCurrent [] sharedHost "Shortcut Tool" preferred sharedHost "Shortcut Tool" [shortcutResource] {hwnd=IntPtr 51;pid=9;processStarted=11L;generation=1L})
+          "An exact adjacent Shell shortcut was not retained as the script launcher"
+    let shortcutObservation={hwnd=IntPtr 51;pid=9;processStarted=11L;generation=1L}
+    check (not(WorkspaceTargets.shortcutWindowReceiptCurrent [] sharedHost "Shortcut Tool" preferred @"C:\Other\node.exe" "Shortcut Tool" [shortcutResource] shortcutObservation) &&
+           not(WorkspaceTargets.shortcutWindowReceiptCurrent [] sharedHost "Shortcut Tool" preferred sharedHost "Shortcut Tool" [@"C:\Other\app.pyw"] shortcutObservation) &&
+           not(WorkspaceTargets.shortcutWindowReceiptCurrent [shortcutObservation] sharedHost "Shortcut Tool" preferred sharedHost "Shortcut Tool" [shortcutResource] shortcutObservation))
+          "A wrong-image, wrong-script or pre-existing window satisfied the shortcut receipt"
+    WorkspaceTargets.validateProgram directExecutable preferred
+    Directory.Delete(targetDirectory,true)
     check (WorkspaceTargets.arguments ""=[] && WorkspaceTargets.arguments null=[]) "Unverifiable command line was interpreted as this process"
     check (WorkspaceTargets.mayShareProfile @"C:\one\chrome.exe" @"D:\two\CHROME.EXE" false) "Another Chrome installation bypassed the implicit-profile gate"
     check (WorkspaceTargets.mayShareProfile @"C:\Code.exe" @"D:\Code-Insiders.exe" false) "Another VS Code installation bypassed the implicit-profile gate"
@@ -1353,6 +1407,18 @@ let main() =
             migrationModel.loadSettings()
             check (migrationModel.incompleteWorkspaces |> List.forall(fun (ws,_) -> ws.name<>"A"))
                   "Startup migration did not persist a target from verified live membership"
+            let directWorkspace=Workspace(name="Existing standalone launcher")
+            let directGroup=WorkspaceGroup(name=directWorkspace.name,placement=(OS().windowFromHwnd independent.Handle).placement)
+            let directSlot=WorkspaceWindow(name=Path.GetFileName executable,title="Standalone tool",processPath=executable,zorder=0)
+            directSlot.matchType<-WorkspaceWindowTitleMatchType.ExactMatch
+            directGroup.addWindow directSlot
+            directWorkspace.addGroup directGroup
+            migrationModel.addWorkspace directWorkspace
+            migrationModel.loadSettings()
+            let migratedDirect=migrationModel.workspaces.list |> List.find(fun ws -> ws.name=directWorkspace.name)
+            let migratedDirectSlot=(migratedDirect.groups.head :?> WorkspaceGroup).windows.head :?> WorkspaceWindow
+            check (migratedDirectSlot.launchTarget |> Option.exists(WorkspaceTargets.directExecutable executable))
+                  "Startup did not repair an existing closed standalone executable slot"
         finally
             WorkspaceRuntime.registry.Synchronize []
             for info in desktopApi.groups.list |> List.map(fun group -> group :?> GroupInfo) do

@@ -1218,6 +1218,7 @@ module Strings =
         let scanFailed details = { en="Scan failed: " + details; zh="扫描失败：" + details; ja="スキャンに失敗しました: " + details; ar="فشل الفحص: " + details; ko="스캔 실패: " + details }
 
     module Workspaces =
+        let windowsShortcut = { en="Windows shortcut"; zh="Windows 快捷方式"; ja="Windows ショートカット"; ar="اختصار Windows"; ko="Windows 바로 가기" }
         let chooseGroups = { en="Choose groups to save"; zh="选择要保存的分组"; ja="保存するグループを選択"; ar="اختيار المجموعات للحفظ"; ko="저장할 그룹 선택" }
         let chooseWindows = { en="Choose unassigned windows"; zh="选择未分配的窗口"; ja="未割り当てのウィンドウを選択"; ar="اختيار النوافذ غير المعينة"; ko="미지정 창 선택" }
         let previewWindow = { en="Show selected window"; zh="显示所选窗口"; ja="選択したウィンドウを表示"; ar="عرض النافذة المحددة"; ko="선택한 창 표시" }
