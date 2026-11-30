@@ -322,9 +322,35 @@ type WorkspaceView() as this =
 
     /// The group editor over the desktop as it is now: what to arrange before saving a workspace.
     member this.editGroupsButton : Button = Cell.cacheProp this <| fun() ->
-        let btn = SettingsUi.button (tr Strings.Settings.editGroups.caption)
-        btn.Name <- "edit-groups"
+        let btn = SettingsUi.button (tr Strings.Workspaces.editCurrentGroups)
+        btn.Name <- "edit-current-groups"
         btn.Click.Add <| fun _ -> Services.program.editGroups IntPtr.Zero
+        btn
+
+    member private this.selectedWorkspace() =
+        match this.wm.selected with
+        | :? Workspace as workspace -> Some workspace
+        | :? WorkspaceGroup as group ->
+            this.wm.workspaces.list |> List.tryFind(fun workspace -> workspace.groups.list |> List.exists(fun item -> obj.ReferenceEquals(item,group)))
+        | :? WorkspaceWindow as slot when slot.slotId.IsSome ->
+            let workspace,_,_=this.wm.slotContext slot.slotId.Value
+            Some workspace
+        | _ -> None
+
+    /// Unlike the desktop editor, this starts from the selected saved definition and includes
+    /// its closed slots. Saving changes no live group until the workspace is restored.
+    member this.editSavedGroupsButton : Button = Cell.cacheProp this <| fun() ->
+        let btn=SettingsUi.button(tr Strings.Workspaces.editSavedGroups)
+        btn.Name<-"edit-saved-groups"
+        let update()=btn.Enabled<-not this.wm.isReadOnly && this.selectedWorkspace().IsSome
+        update()
+        this.wm.selectedChanged.Add(fun _ -> if not btn.IsDisposed then update())
+        btn.Click.Add(fun _ ->
+            this.selectedWorkspace() |> Option.iter(fun workspace ->
+                use dialog=new WorkspaceGroupsDialog(workspace,this.wm.groupEdits workspace)
+                if dialog.ShowDialog(btn.FindForm())=DialogResult.OK then
+                    try this.wm.rearrangeGroups(workspace,dialog.Edits);this.reload(box workspace)
+                    with error -> Alert.show AlertKind.Warning (tr Strings.Workspaces.invalidSetting) error.Message))
         btn
 
     /// The page's first part, over the saved workspaces and their buttons: the groups as they
@@ -369,7 +395,7 @@ type WorkspaceView() as this =
         for control in [ heading (tr Strings.Workspaces.groupsNow) 0 []
                          line [this.editGroupsButton] this.nowNote
                          heading (tr Strings.Workspaces.savedWorkspaces) (Dpi.scale 24) [this.helpButton]
-                         line [this.newButton;this.restoreButton] this.savedNote
+                         line [this.newButton;this.restoreButton;this.editSavedGroupsButton] this.savedNote
                          this.lifecycleButtons
                          this.membershipButtons ] do
             SettingsUi.add block control

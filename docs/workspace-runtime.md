@@ -843,3 +843,29 @@ The entry point is resolved at runtime and the returned counted string is checke
 against the caller's buffer. Windows can change this internal interface. See
 [Microsoft's API notes](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationprocess)
 and the [process information class declarations](https://github.com/winsiderss/systeminformer/blob/master/phnt/include/ntpsapi.h).
+
+## Editing and creating saved workspace groups
+
+The settings UI now distinguishes two operations that previously shared an
+ambiguous **Edit groups** label:
+
+- **Edit current desktop groups** opens the existing live group editor. It is
+  used to arrange windows before saving a new workspace.
+- **Edit selected workspace groups** opens the persisted definition selected in
+  the workspace tree. It lists the saved groups and stable slots, including
+  closed slots, and never reconstructs its rows from the current desktop.
+
+Moving a saved slot keeps its `SlotId` and raw JSON. Existing groups keep their
+`GroupId` and unknown fields. Slot order is persisted as the restore order. A
+split is remapped by stable slot identity when its panes remain in the group; if
+fewer than two panes remain, the invalid split is removed. Saving this editor
+does not rearrange live windows; the new definition takes effect on restore.
+
+**Save group as workspace** in App rules converts the selected rule target from
+its currently open, complete tab groups. A live group is eligible only when
+every one of its windows resolves to that rule target and none is already owned
+or unresolved. This prevents a mixed tab group from silently saving unrelated
+windows. The resulting workspace capture uses the normal capture path, so
+placements, tabs, split data and specific launch targets follow the same rules
+as **Save workspace**. If no complete matching group is open, no workspace is
+created and the UI explains what must be opened or separated first.

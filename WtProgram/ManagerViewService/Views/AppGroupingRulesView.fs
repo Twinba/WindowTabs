@@ -466,6 +466,8 @@ type AppGroupingRulesView() as this =
     let help = new SettingsHelpButton(tr Strings.AppRules.groupRulesHelp,AccessibleName=tr Strings.SettingsWindow.howToUse,
                                       Font=SettingsUi.bodyFont(),Name="grouping-help")
     let addGroup = SettingsUi.button (tr Strings.AppRules.addGroup)
+    let saveWorkspace = SettingsUi.button(tr Strings.AppRules.saveGroupWorkspace)
+    do saveWorkspace.Name<-"save-group-workspace"
     // One button a row, where the dragged groups' list keeps its Ungroup.
     let tree = new SettingsTreeList([TreeListColumn(tr Strings.Common.name,0,TextColumn);TreeListColumn("",28,CheckColumn,Tip=tr Strings.AppRules.enabled);TreeListColumn("",32,ActionColumn)],RowHeight=36)
     let card = new Panel(Tag="surface",Padding=Padding(Dpi.scale 6))
@@ -496,6 +498,11 @@ type AppGroupingRulesView() as this =
         if not (AppGroupingRules.isConditioned rule) then ""
         else tr (Strings.AppRules.conditionNote (tr (RuleField.label rule.field)) (tr WindowTitleMatcher.labels.[max 0 (min 4 rule.matchType)]) rule.title)
     let selected() = if isNull tree.SelectedItem then None else Some(tree.SelectedItem.Tag :?> GroupApplicationNode)
+    let updateSaveWorkspace() =
+        saveWorkspace.Enabled <-
+            match selected() with
+            | Some(GroupNode id) -> rules |> List.exists(fun rule -> rule.enabled && rule.groupId=id)
+            | _ -> false
     /// Groups show in order with no name; the settings file numbers them by their place, Group 1,
     /// Group 2…, which a deletion closes up.
     let renumber() =
@@ -585,6 +592,7 @@ type AppGroupingRulesView() as this =
             tree.SelectedItem <- tree.Roots
                                  |> Seq.tryFind(fun row -> selection=Some(row.Tag :?> GroupApplicationNode)) |> Option.toObj
         finally rebuilding <- false
+        updateSaveWorkspace()
         this.PerformLayout()
     let save (previous:AppGroupingRule list option) =
         renumber()
@@ -689,10 +697,14 @@ type AppGroupingRulesView() as this =
         tree.RowsChanged.Add(fun _ -> this.fitToRows())
         dragged.RowsChanged.Add(fun _ -> this.fitToRows())
         addGroup.Anchor <- AnchorStyles.Top ||| AnchorStyles.Right
-        header.Controls.AddRange([|caption :> Control;help;addGroup|])
+        header.Controls.AddRange([|caption :> Control;help;saveWorkspace;addGroup|])
         caption.SizeChanged.Add(fun _ -> help.Location <- Point(caption.Right+Dpi.scale 10,caption.Top-Dpi.scale 2))
         help.Location <- Point(caption.Right+Dpi.scale 10,caption.Top-Dpi.scale 2)
-        header.Resize.Add(fun _ -> addGroup.Location<-Point(max 0 (header.Width-addGroup.Width),0))
+        let placeHeaderButtons() =
+            addGroup.Location<-Point(max 0 (header.Width-addGroup.Width),0)
+            saveWorkspace.Location<-Point(max 0 (addGroup.Left-Dpi.scale 8-saveWorkspace.Width),0)
+        header.Resize.Add(fun _ -> placeHeaderButtons())
+        saveWorkspace.SizeChanged.Add(fun _ -> placeHeaderButtons())
         // The dragged groups' heading: the name with its count, the chevron that folds the panel,
         // and what the panel is for on hover. A press anywhere on the heading folds or opens it.
         draggedHeader.Controls.AddRange([|draggedCaption :> Control;draggedChevron;draggedHelp|])
@@ -727,6 +739,7 @@ type AppGroupingRulesView() as this =
             match item.Tag :?> GroupApplicationNode,action with
             | GroupNode _,0 -> delete()
             | _ -> ())
+        tree.SelectionChanged.Add(fun _ -> if not rebuilding then updateSaveWorkspace())
         // The "+" after a group's apps lists the apps that can join it.
         tree.ChipAddInvoked.Add(fun item ->
             match item.Tag :?> GroupApplicationNode,tree.ChipAddBounds item with
@@ -784,8 +797,8 @@ type AppGroupingRulesView() as this =
         tree.KeyDown.Add(fun e -> if e.KeyCode=Keys.Delete then e.Handled<-true; delete())
         tree.CheckChanged.Add(fun (item,_,enabled) ->
             let previous = rules
-            let matches rule = match item.Tag :?> GroupApplicationNode with GroupNode id -> rule.groupId=id | HandMadeNode _ -> false
-            rules <- rules |> List.map(fun rule -> if matches rule then {rule with enabled=enabled} else rule)
+            let matches (rule:AppGroupingRule) = match item.Tag :?> GroupApplicationNode with GroupNode id -> rule.groupId=id | HandMadeNode _ -> false
+            rules <- rules |> List.map(fun (rule:AppGroupingRule) -> if matches rule then {rule with enabled=enabled} else rule)
             save (Some previous)
             reload (selected()))
         addGroup.Click.Add(fun _ ->
@@ -794,6 +807,53 @@ type AppGroupingRulesView() as this =
             groups<-groups @ [group]
             save None
             reload (Some(GroupNode group.id)))
+        saveWorkspace.Click.Add(fun _ ->
+            match selected() with
+            | Some(GroupNode target) ->
+                try
+                    let observed = Services.desktop.groups.list |> List.choose(fun item ->
+                        let group=item :?> GroupInfo
+                        let windows=(group :> IGroup).windows.list
+                        if windows.IsEmpty || windows |> List.exists(fun hwnd -> (WorkspaceRuntime.registry.Owner hwnd).IsSome || WorkspaceRuntime.unresolved hwnd) then None
+                        else
+                            let read hwnd =
+                                let window=OS().windowFromHwnd hwnd
+                                {path=window.pid.processPath;title=window.text;className=window.className;commandLine=(fun () -> window.pid.commandLine)}
+                            try Some(group.group.groupToken,windows |> List.map(fun hwnd -> hwnd,read hwnd)) with _ -> None)
+                    let live=observed |> List.map(fun (token,windows) -> token,windows |> List.map snd)
+                    let tokens=AppGroupingRules.workspaceGroupTokens rules target live
+                    if tokens.IsEmpty then Alert.show AlertKind.Warning (tr Strings.Workspaces.invalidSetting) (tr Strings.AppRules.noGroupWindows)
+                    else
+                        let expected =
+                            observed
+                            |> List.choose(fun (token,windows) ->
+                                if tokens |> List.contains token then Some(token,windows |> Map.ofList)
+                                else None)
+                            |> Map.ofList
+                        let validateGroup((token:int),(handles:IntPtr list)) =
+                            match expected |> Map.tryFind token with
+                            | None -> false
+                            | Some snapshot when handles.IsEmpty || handles |> List.exists(fun hwnd -> (WorkspaceRuntime.registry.Owner hwnd).IsSome || WorkspaceRuntime.unresolved hwnd) -> false
+                            | Some snapshot when (handles |> Set.ofList)<>(snapshot |> Map.toSeq |> Seq.map fst |> Set.ofSeq) -> false
+                            | Some snapshot ->
+                                try
+                                    let current=handles |> List.map(fun hwnd ->
+                                        let window=OS().windowFromHwnd hwnd
+                                        hwnd,{path=window.pid.processPath;title=window.text;className=window.className;commandLine=(fun () -> window.pid.commandLine)})
+                                    let metadataUnchanged=current |> List.forall(fun (hwnd,window) ->
+                                        let previous=snapshot.[hwnd]
+                                        window.path=previous.path && window.title=previous.title && window.className=previous.className)
+                                    metadataUnchanged && AppGroupingRules.workspaceGroupTokens rules target [token,current |> List.map snd]=[token]
+                                with _ -> false
+                        let name=groups |> List.tryFind(fun group -> group.id=target) |> Option.map(fun group -> group.name) |> Option.defaultValue ""
+                        WorkspaceDialogs.pick (saveWorkspace.FindForm()) (tr Strings.AppRules.saveGroupWorkspace) [] ignore (Some name)
+                        |> Option.iter(fun (chosen,_) ->
+                            let model=WorkspaceModel()
+                            model.init()
+                            model.create(groups=tokens,name=chosen,validateGroup=validateGroup,
+                                         rejected=(fun () -> Alert.show AlertKind.Warning (tr Strings.Workspaces.invalidSetting) (tr Strings.AppRules.noGroupWindows))))
+                with error -> Alert.show AlertKind.Warning (tr Strings.Workspaces.invalidSetting) error.Message
+            | _ -> ())
         for list,panel in [tree,card;dragged,draggedCard] do
             list.Tag <- "surface"
             list.Dock <- DockStyle.Fill

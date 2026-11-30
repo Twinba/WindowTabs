@@ -32,6 +32,10 @@ type WorkspaceWindowTitleMatchType =
     | Contains = 3
     | RegEx = 4
 
+/// One persisted group in the saved-workspace editor. Slot identities, rather than live HWNDs,
+/// make the edit valid while every window is closed too.
+type WorkspaceGroupEdit = { groupId:GroupId option; name:string; slots:SlotId list }
+
 module MatchTypeText =
     let label (value:WorkspaceWindowTitleMatchType) =
         match value with
@@ -181,6 +185,12 @@ and
         _windows.Add(window)
         window.cast<IWorkspaceNode>().removed.Add <| fun()-> this.removeWindow(window)
 
+    /// Replaces the persisted order without firing the last-window removal event. Callers use
+    /// newly deserialized slot objects so a moved slot keeps just its destination subscription.
+    member this.replaceWindows(windows:WorkspaceWindow list) =
+        _windows.Clear()
+        for window in windows do this.addWindow window
+
     member this.removeWindow(window) =
         _windows.Remove(window).ignore
         // A group without windows restores nothing, so deleting its last window deletes it too.
@@ -268,6 +278,15 @@ and
     member this.addGroup(group) =
         group.cast<IWorkspaceNode>().removed.Add <| fun()-> this.removeGroup(group)
         _groups.Add(group)
+
+    /// Keeps subscriptions on groups that already belong to this workspace, and subscribes only
+    /// groups created by the edit. The given order is the order restored and shown.
+    member this.replaceGroups(groups:WorkspaceGroup list) =
+        let existing = HashSet<WorkspaceGroup>(_groups |> Seq.cast<WorkspaceGroup>,HashIdentity.Reference)
+        _groups.Clear()
+        for group in groups do
+            if existing.Contains group then _groups.Add(group)
+            else this.addGroup group
 
     member this.removeGroup(group) =
         _groups.Remove(group).ignore
@@ -718,11 +737,15 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
 
     /// The groups as they are. Their tab layouts and splits are read on their own threads
     /// unless `fromCache`, which takes what was last read, for a save that cannot wait.
-    member private this.createWorkspace(fromCache:bool, namedCapture:bool, groupTokens:Set<int> option, complete:Workspace -> unit) =
+    member private this.createWorkspace(fromCache:bool, namedCapture:bool, groupTokens:Set<int> option,
+                                        validateGroup:(int * IntPtr list -> bool) option, complete:Workspace -> unit) =
         let zorder = os.windowZorders
         let groups = Services.desktop.groups.choose(fun group ->
             let live = group.windows.where(fun hwnd -> WinUserApi.IsWindow hwnd && (zorder.tryFind hwnd).IsSome)
-            if live.isEmpty || (groupTokens |> Option.exists(fun tokens -> not(tokens.Contains((group :?> GroupInfo).group.groupToken)))) || (namedCapture && (live.list |> List.exists(fun hwnd -> (WorkspaceRuntime.registry.Owner hwnd).IsSome))) then None
+            let token=(group :?> GroupInfo).group.groupToken
+            let valid = validateGroup |> Option.forall(fun check -> try check(token,live.list) with _ -> false)
+            if live.isEmpty || (groupTokens |> Option.exists(fun tokens -> not(tokens.Contains token))) ||
+               (namedCapture && (live.list |> List.exists(fun hwnd -> (WorkspaceRuntime.registry.Owner hwnd).IsSome))) || not valid then None
             else Some(group,live)).enumerate.map <| fun (i, (group,live)) ->
             let windowsInZorder = live.sortBy(zorder.find)
             let innerZorder = Map2(windowsInZorder.enumerate.map(fun(innerZorder, hwnd) -> hwnd, innerZorder))
@@ -1042,13 +1065,17 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
         if not loading then workspaceAddedEvt.Trigger(ws)
          
     /// `added` is told the workspace once it is saved.
-    member this.create(?added:Workspace -> unit, ?groups:int list, ?name:string) =
+    member this.create(?added:Workspace -> unit, ?groups:int list, ?name:string,
+                       ?validateGroup:(int * IntPtr list -> bool), ?rejected:(unit -> unit)) =
         if not readOnly && not creating then
             creating <- true
             try
-                this.createWorkspace(false,true,(groups |> Option.map Set.ofList),fun ws ->
+                let selected=groups |> Option.map Set.ofList
+                this.createWorkspace(false,true,selected,validateGroup,fun ws ->
                     creating <- false
-                    if not readOnly then
+                    let incomplete = validateGroup.IsSome && (selected |> Option.exists(fun tokens -> ws.groups.count<>tokens.Count))
+                    if incomplete then rejected |> Option.iter(fun notify -> notify())
+                    elif not readOnly then
                         name |> Option.iter(fun value -> if String.IsNullOrWhiteSpace value then invalidArg "name" "Workspace name required" else ws.name <- value.Trim())
                         this.addWorkspace(ws)
                         this.confirmCatalog()
@@ -1107,6 +1134,61 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
                 group.windows.list |> List.tryPick(fun item ->
                     let slot = item :?> WorkspaceWindow
                     if slot.slotId=Some slotId then Some(ws,group,slot) else None)))
+
+    member _.groupEdits(ws:Workspace) =
+        ws.groups.list |> List.map(fun item ->
+            let group = item :?> WorkspaceGroup
+            { groupId=group.groupId; name=group.name
+              slots=group.windows.list |> List.choose(fun item -> (item :?> WorkspaceWindow).slotId) })
+
+    /// Applies an edit to the saved definition itself. It never reads or rearranges the live
+    /// desktop: closed slots, their unknown JSON and their stable identities remain editable.
+    member this.rearrangeGroups(ws:Workspace,edits:WorkspaceGroupEdit list) =
+        if readOnly || ws.workspaceId.IsNone || not(this.workspaces.list |> List.exists(fun value -> obj.ReferenceEquals(value,ws))) then
+            invalidOp "Workspace is unavailable for editing"
+        if WorkspaceRuntime.operationActive ws.workspaceId.Value then invalidOp "Workspace operation already active"
+        if edits.IsEmpty || edits |> List.exists(fun edit -> edit.slots.IsEmpty || String.IsNullOrWhiteSpace edit.name) then
+            invalidArg "edits" "Each saved group needs a name and at least one window"
+        let ids = edits |> List.collect(fun edit -> edit.slots)
+        let expected =
+            ws.groups.list |> List.collect(fun item ->
+                (item :?> WorkspaceGroup).windows.list |> List.choose(fun item -> (item :?> WorkspaceWindow).slotId))
+        if ids.Length<>(List.distinct ids |> List.length) || Set.ofList ids<>Set.ofList expected then
+            invalidArg "edits" "Every saved window must occur exactly once"
+        let groupIds = edits |> List.choose(fun edit -> edit.groupId)
+        if groupIds.Length<>(List.distinct groupIds |> List.length) then invalidArg "edits" "A saved group cannot occur twice"
+        let existing =
+            ws.groups.list |> List.map(fun item ->
+                let group=item :?> WorkspaceGroup
+                group.groupId.Value,group) |> Map.ofList
+        if groupIds |> List.exists(fun id -> not(existing.ContainsKey id)) then invalidArg "edits" "Unknown saved group"
+        let slots =
+            ws.groups.list |> List.collect(fun item ->
+                let group=item :?> WorkspaceGroup
+                group.windows.list |> List.map(fun item ->
+                    let slot=item :?> WorkspaceWindow
+                    slot.slotId.Value,(group,slot))) |> Map.ofList
+        let clone (slot:WorkspaceWindow) = WorkspaceWindow.deserialize(slot.serialize())
+        let changed = edits |> List.map(fun edit ->
+            let group =
+                match edit.groupId with
+                | Some id -> existing.[id]
+                | None ->
+                    let source,_ = slots.[edit.slots.Head]
+                    let created=WorkspaceGroup(name=edit.name.Trim(),placement=source.placement)
+                    created.ensureIdentity()
+                    created
+            group.name <- edit.name.Trim()
+            let windows = edit.slots |> List.mapi(fun index id ->
+                let _,slot=slots.[id]
+                let copy=clone slot
+                copy.zorder <- index
+                copy)
+            group.replaceWindows windows
+            group)
+        ws.replaceGroups changed
+        this.saveSettings()
+        this.confirmCatalog()
 
     member this.setLaunchTarget(slotId:SlotId,executable:string,title:string,target:WorkspaceLaunchTarget) =
         let ws,_,slot = this.slotContext slotId
@@ -1531,10 +1613,10 @@ type WorkspaceModel(?launchSlot:WorkspaceWindow -> WorkspaceLaunchReceipt, ?inve
     static member sameJson (saved:JToken) (current:JToken) =
         not (isNull saved) && saved.ToString(Formatting.None)=current.ToString(Formatting.None)
 
-    member this.saveSession() = this.createWorkspace(false,false,None,this.writeSession)
+    member this.saveSession() = this.createWorkspace(false,false,None,None,this.writeSession)
 
     /// Written at once from the layouts last read, for an exit that cannot wait on the groups.
-    member this.saveSessionNow() = this.createWorkspace(true,false,None,this.writeSession)
+    member this.saveSessionNow() = this.createWorkspace(true,false,None,None,this.writeSession)
 
     member this.loadSession() =
         match Services.settings.root.["session"] with

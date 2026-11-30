@@ -1114,6 +1114,8 @@ module Strings =
         let groupingRules = { en="Groups across apps"; zh="跨应用分组"; ja="アプリをまたぐグループ"; ar="مجموعات تضم تطبيقات مختلفة"; ko="여러 앱을 묶는 그룹" }
         let applications = { en="Applications"; zh="应用"; ja="アプリ"; ar="التطبيقات"; ko="앱" }
         let addGroup = { en="Add group"; zh="添加组"; ja="グループを追加"; ar="إضافة مجموعة"; ko="그룹 추가" }
+        let saveGroupWorkspace = { en="Save group as workspace"; zh="将组保存为工作区"; ja="グループをワークスペースとして保存"; ar="حفظ المجموعة كمساحة عمل"; ko="그룹을 작업 공간으로 저장" }
+        let noGroupWindows = { en="No complete open group matches this rule. Open its windows first, or remove unrelated windows from their tab group."; zh="没有与此规则匹配的完整已打开组。请先打开其窗口，或从标签组中移除无关窗口。"; ja="このルールに一致する完全な開いているグループがありません。先にウィンドウを開くか、無関係なウィンドウをタブ グループから外してください。"; ar="لا توجد مجموعة مفتوحة كاملة تطابق هذه القاعدة. افتح نوافذها أولاً أو أزل النوافذ غير المرتبطة من مجموعة علامات التبويب."; ko="이 규칙과 일치하는 완전한 열린 그룹이 없습니다. 먼저 창을 열거나 탭 그룹에서 관련 없는 창을 제거하세요." }
         /// Shown while Groups across apps is empty.
         let noGroups = { en="Add a group to put several apps together, or drag tabs onto each other: the groups show here"
                          zh="点“添加组”把多个应用放在一起，或拖拽标签合并窗口，分组会显示在这里"
@@ -1286,6 +1288,11 @@ module Strings =
                      ko="사용 방법\n1  창을 그룹화하고 배치한 다음 ‘작업 공간 저장’을 클릭하세요.\n2  작업 공간을 선택하고 ‘선택 항목 복원’을 클릭하세요.\n3  항목의 이름이나 창 제목 일치 방식을 바꾸려면 항목을 두 번 클릭하거나, 항목을 가리키고 편집 버튼을 클릭하세요.\n저장 후 제목이 바뀐 창도 앱으로 찾습니다.\n복원은 열려 있는 창을 사용합니다. 앱이 실행 중이 아니면 결과에서 실행할 수 있습니다." }
         /// Saving makes a new workspace of the windows as they are; restoring acts on the selected one.
         let saveCurrent = { en="Save workspace"; zh="保存工作区"; ja="ワークスペースを保存"; ar="حفظ مساحة العمل"; ko="작업 공간 저장" }
+        let editCurrentGroups = { en="Edit current desktop groups…"; zh="编辑当前桌面分组…"; ja="現在のデスクトップ グループを編集…"; ar="تحرير مجموعات سطح المكتب الحالية…"; ko="현재 데스크톱 그룹 편집…" }
+        let editSavedGroups = { en="Edit selected workspace groups…"; zh="编辑所选工作区分组…"; ja="選択したワークスペースのグループを編集…"; ar="تحرير مجموعات مساحة العمل المحددة…"; ko="선택한 작업 공간 그룹 편집…" }
+        let editSavedGroupsTitle name = { en=sprintf "Edit groups in %s" name; zh=sprintf "编辑 %s 中的分组" name; ja=sprintf "%s のグループを編集" name; ar=sprintf "تحرير المجموعات في %s" name; ko=sprintf "%s의 그룹 편집" name }
+        let editSavedGroupsHint = { en="Drag saved windows between groups or within a group. This edits the saved workspace, including closed windows; it does not rearrange the desktop now."; zh="在分组之间或分组内拖动已保存的窗口。这会编辑包括已关闭窗口在内的已保存工作区；不会立即重新排列桌面。"; ja="保存済みウィンドウをグループ間またはグループ内でドラッグします。閉じたウィンドウを含む保存済みワークスペースを編集し、現在のデスクトップは並べ替えません。"; ar="اسحب النوافذ المحفوظة بين المجموعات أو داخل المجموعة. يؤدي هذا إلى تحرير مساحة العمل المحفوظة، بما في ذلك النوافذ المغلقة، ولا يعيد ترتيب سطح المكتب الآن."; ko="저장된 창을 그룹 사이 또는 그룹 안에서 끌어 놓으세요. 닫힌 창을 포함한 저장 작업 공간을 편집하며 현재 데스크톱은 재배치하지 않습니다." }
+        let newGroupFromWindow = { en="New group from selected window"; zh="从所选窗口新建分组"; ja="選択したウィンドウから新しいグループ"; ar="مجموعة جديدة من النافذة المحددة"; ko="선택한 창으로 새 그룹" }
         let restoreSelected = { en="Restore selected"; zh="恢复所选"; ja="選択したものを復元"; ar="استعادة المحدد"; ko="선택 항목 복원" }
         let editTitle name = { en=sprintf "Edit %s" name; zh=sprintf "编辑 %s" name; ja=sprintf "%s を編集" name; ar=sprintf "تحرير %s" name; ko=sprintf "%s 편집" name }
         let matchMethod = { en="Match method"; zh="匹配方式"; ja="一致方法"; ar="طريقة المطابقة"; ko="일치 방식" }

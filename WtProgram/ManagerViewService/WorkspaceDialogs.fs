@@ -6,6 +6,119 @@ open System.Windows.Forms
 
 type IncompleteWorkspaceChoice = CompleteWorkspace | DeleteWorkspace | KeepWorkspace
 
+type private SavedWorkspaceTreeNode = SavedGroupNode of int | SavedSlotNode of SlotId
+type private SavedWorkspaceGroupDraft = { groupId:GroupId option; mutable name:string; slots:ResizeArray<SlotId> }
+
+/// Edits the persisted workspace structure, not the live desktop. A closed slot is therefore
+/// shown and movable exactly like an open one.
+type WorkspaceGroupsDialog(workspace:Workspace,initial:WorkspaceGroupEdit list) as this =
+    inherit Form()
+    let drafts = ResizeArray<SavedWorkspaceGroupDraft>(initial |> List.map(fun (group:WorkspaceGroupEdit) ->
+        {groupId=group.groupId;name=group.name;slots=ResizeArray<SlotId>(group.slots)}))
+    let labels =
+        workspace.groups.list |> List.collect(fun item ->
+            (item :?> WorkspaceGroup).windows.list |> List.choose(fun item ->
+                let slot=item :?> WorkspaceWindow
+                slot.slotId |> Option.map(fun id -> id,(if String.IsNullOrWhiteSpace slot.title then slot.name else slot.title)))) |> Map.ofList
+    let tree = new TreeView(Dock=DockStyle.Fill,HideSelection=false,LabelEdit=true,AllowDrop=true,ShowLines=true,ShowRootLines=true,Name="saved-workspace-groups")
+    let mutable rebuilding=false
+    let edits() : WorkspaceGroupEdit list = drafts |> Seq.map(fun group ->
+        ({groupId=group.groupId;name=group.name;slots=List.ofSeq group.slots} : WorkspaceGroupEdit)) |> List.ofSeq
+    let rebuild selected =
+        rebuilding<-true
+        try
+            tree.BeginUpdate()
+            tree.Nodes.Clear()
+            for index,group in drafts |> Seq.indexed do
+                let node=new TreeNode(group.name,Tag=SavedGroupNode index)
+                for slot in group.slots do
+                    node.Nodes.Add(new TreeNode(labels |> Map.tryFind slot |> Option.defaultValue (string slot),Tag=SavedSlotNode slot)) |> ignore
+                node.Expand()
+                tree.Nodes.Add node |> ignore
+            let all = tree.Nodes |> Seq.cast<TreeNode> |> Seq.collect(fun group -> seq { yield group; yield! group.Nodes |> Seq.cast<TreeNode> })
+            tree.SelectedNode <- selected |> Option.bind(fun tag -> all |> Seq.tryFind(fun node -> node.Tag=box tag)) |> Option.toObj
+        finally
+            tree.EndUpdate()
+            rebuilding<-false
+    let move slot destination index =
+        let source = drafts |> Seq.tryFindIndex(fun group -> group.slots.Contains slot) |> Option.defaultWith(fun () -> invalidArg "slot" "Unknown saved window")
+        if destination<0 || destination>=drafts.Count then invalidArg "destination" "Unknown saved group"
+        if source=destination then
+            let target=drafts.[source].slots
+            target.Remove slot |> ignore
+            target.Insert(max 0 (min index target.Count),slot)
+        else
+            drafts.[source].slots.Remove slot |> ignore
+            let mutable destination=destination
+            if drafts.[source].slots.Count=0 then
+                drafts.RemoveAt source
+                if source<destination then destination<-destination-1
+            let target=drafts.[destination].slots
+            target.Insert(max 0 (min index target.Count),slot)
+        rebuild (Some(SavedSlotNode slot))
+    do
+        this.Text <- tr (Strings.Workspaces.editSavedGroupsTitle workspace.name)
+        this.Font <- SettingsUi.bodyFont()
+        this.StartPosition <- FormStartPosition.CenterParent
+        this.MinimizeBox <- false
+        this.MaximizeBox <- false
+        this.ShowInTaskbar <- false
+        this.ShowIcon <- false
+        this.ClientSize <- Size(Dpi.scale 680,Dpi.scale 520)
+        let table=new TableLayoutPanel(Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=Padding(Dpi.scale 16))
+        table.RowStyles.Add(RowStyle(SizeType.AutoSize)) |> ignore
+        table.RowStyles.Add(RowStyle(SizeType.Percent,100.0f)) |> ignore
+        table.RowStyles.Add(RowStyle(SizeType.AutoSize)) |> ignore
+        table.Controls.Add(new Label(Text=tr Strings.Workspaces.editSavedGroupsHint,AutoSize=true,UseMnemonic=false,MaximumSize=Size(Dpi.scale 640,0),Margin=Padding(0,0,0,Dpi.scale 10)),0,0)
+        table.Controls.Add(tree,0,1)
+        let buttons=new FlowLayoutPanel(AutoSize=true,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Dock=DockStyle.Fill,Margin=Padding(0,Dpi.scale 10,0,0))
+        let save=SettingsUi.button(tr Strings.Common.save)
+        let cancel=SettingsUi.button(tr Strings.Common.cancel)
+        let newGroup=SettingsUi.button(tr Strings.Workspaces.newGroupFromWindow)
+        save.Kind<-SettingsButtonKind.Primary
+        cancel.DialogResult<-DialogResult.Cancel
+        let update() = newGroup.Enabled <- not(isNull tree.SelectedNode) && tree.SelectedNode.Tag :? SavedWorkspaceTreeNode && match tree.SelectedNode.Tag :?> SavedWorkspaceTreeNode with SavedSlotNode _ -> true | _ -> false
+        tree.AfterSelect.Add(fun _ -> update())
+        tree.AfterLabelEdit.Add(fun e ->
+            if not rebuilding && not(isNull e.Label) && not(String.IsNullOrWhiteSpace e.Label) then
+                match e.Node.Tag :?> SavedWorkspaceTreeNode with
+                | SavedGroupNode index -> drafts.[index].name<-e.Label.Trim()
+                | _ -> e.CancelEdit<-true
+            elif not(isNull e.Label) then e.CancelEdit<-true)
+        tree.ItemDrag.Add(fun e ->
+            match (e.Item :?> TreeNode).Tag :?> SavedWorkspaceTreeNode with
+            | SavedSlotNode _ -> tree.DoDragDrop(e.Item,DragDropEffects.Move) |> ignore
+            | _ -> ())
+        tree.DragEnter.Add(fun e -> e.Effect <- if e.Data.GetDataPresent(typeof<TreeNode>) then DragDropEffects.Move else DragDropEffects.None)
+        tree.DragOver.Add(fun e -> e.Effect <- if e.Data.GetDataPresent(typeof<TreeNode>) then DragDropEffects.Move else DragDropEffects.None)
+        tree.DragDrop.Add(fun e ->
+            match e.Data.GetData(typeof<TreeNode>) :?> TreeNode,tree.GetNodeAt(tree.PointToClient(Point(e.X,e.Y))) with
+            | source,target when not(isNull source) && not(isNull target) ->
+                match source.Tag :?> SavedWorkspaceTreeNode,target.Tag :?> SavedWorkspaceTreeNode with
+                | SavedSlotNode slot,SavedGroupNode destination -> move slot destination drafts.[destination].slots.Count
+                | SavedSlotNode slot,SavedSlotNode _ -> move slot target.Parent.Index target.Index
+                | _ -> ()
+            | _ -> ())
+        newGroup.Click.Add(fun _ ->
+            match tree.SelectedNode.Tag :?> SavedWorkspaceTreeNode with
+            | SavedSlotNode slot ->
+                let name=Localization.plain(Strings.AppRules.newGroup(drafts.Count+1))
+                drafts.Add({groupId=None;name=name;slots=ResizeArray()})
+                move slot (drafts.Count-1) 0
+            | _ -> ())
+        save.Click.Add(fun _ -> if drafts.Count>0 && drafts |> Seq.forall(fun group -> group.slots.Count>0 && not(String.IsNullOrWhiteSpace group.name)) then this.DialogResult<-DialogResult.OK)
+        for button in [save;cancel;newGroup] do buttons.Controls.Add button
+        table.Controls.Add(buttons,0,2)
+        this.Controls.Add table
+        this.AcceptButton<-save
+        this.CancelButton<-cancel
+        ThemeBinding.watch this (fun () -> SettingsUi.apply this)
+        rebuild None
+        update()
+    member _.Edits=edits()
+    member _.MoveSlot(slot,destination,index)=move slot destination index
+    member _.Tree=tree
+
 /// User selections carry observations, not inferred caption identities.
 module WorkspaceDialogs =
     let incomplete (owner:IWin32Window option) name count =

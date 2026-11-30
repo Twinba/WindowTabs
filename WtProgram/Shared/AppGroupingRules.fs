@@ -192,6 +192,13 @@ module AppGroupingRules =
             | Some rule -> GroupingTarget rule.groupId
             | None -> NoGroupingRule
 
+    /// Only a complete live tab group can become a workspace group: taking a subset would make
+    /// unrelated tabs disappear from the user's saved layout. Empty and mixed groups stay out.
+    let workspaceGroupTokens (rules:AppGroupingRule list) (target:string) (groups:(int * RuleWindow list) list) =
+        groups |> List.choose(fun (token,windows) ->
+            if not windows.IsEmpty && windows |> List.forall(fun window -> resolve rules window=GroupingTarget target) then Some token
+            else None)
+
     /// Joining an unknown desktop can adopt the window into another desktop's taskbar proxy.
     let pick windowsOf identityOf desktopOf groups target hwnd =
         let desktop = desktopOf hwnd

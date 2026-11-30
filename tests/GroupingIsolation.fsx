@@ -90,6 +90,13 @@ let groupingRules() =
           "An unmatched condition prevented the broad app fallback"
     check (AppGroupingRules.resolve [ruleC] {window with title="No matching condition"}=NoGroupingRule)
           "An unmatched sole condition claimed a window"
+    let target title = {window with title=title}
+    let tokens=AppGroupingRules.workspaceGroupTokens [ruleC;broad] "W-C"
+                    [11,[target "Project one";target "Project two"]
+                     12,[target "Project three";target "Unrelated"]
+                     13,[target "Unrelated"]
+                     14,[]]
+    check (tokens=[11]) "Workspace conversion captured an empty, mixed or unrelated live group"
 
 let savedWindow title path =
     let window = WorkspaceWindow()

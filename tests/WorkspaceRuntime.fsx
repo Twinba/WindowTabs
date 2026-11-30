@@ -1106,6 +1106,11 @@ let main() =
             finally Directory.Delete(ProfileFixtures.contained directory aliasProfile,false)
             model.setLaunchTarget(aSlot.slotId.Value,executable,"Same",aTarget)
             model.setLaunchTarget(slots.[1].slotId.Value,executable,"Same",cTarget)
+            let workspaceCount=model.workspaces.count
+            let mutable changedCaptureRejected=false
+            model.create(groups=[a.group.groupToken],name="Changed capture",
+                         validateGroup=(fun _ -> false),rejected=(fun () -> changedCaptureRejected<-true))
+            check (changedCaptureRejected && model.workspaces.count=workspaceCount) "Changed group capture created a partial workspace after validation failed"
             model.create(groups=[],name="Empty")
             check (model.workspaces.list |> List.exists(fun ws -> ws.name="Empty" && ws.groups.isEmpty && ws.workspaceId.IsSome)) "Explicit empty workspace creation required an existing group"
             use pickerOwner = new Form(ShowInTaskbar=false)
@@ -1413,6 +1418,45 @@ let main() =
                                                   let form=makeForm slot.launchTarget.Value.identityArgument
                                                   WindowLaunch(WorkspaceRuntime.stamp(form.Handle).Value)))
             migrationModel.loadSettings()
+            // Saved-group editing is independent of the live desktop: stable slot identities
+            // reorder and move closed definitions while unknown JSON and valid split references stay.
+            let editable=Workspace(name="Persisted editor fixture")
+            let editGroupA=WorkspaceGroup(name="Saved A",placement=(OS().windowFromHwnd independent.Handle).placement)
+            let editGroupB=WorkspaceGroup(name="Saved B",placement=(OS().windowFromHwnd independent.Handle).placement)
+            let editSlot name =
+                let slot=WorkspaceWindow(name=name,title=name,processPath=executable,zorder=0)
+                slot.matchType<-WorkspaceWindowTitleMatchType.ExactMatch
+                slot.ensureIdentity()
+                slot
+            let editA,editB,editC=editSlot "A",editSlot "B",editSlot "C"
+            editGroupA.addWindow editA;editGroupA.addWindow editB;editGroupB.addWindow editC
+            editGroupA.split<-Some {parked=false;frame=Rect(Pt(10,20),Sz(600,400));panes=[0,{levels=[SideBySide,First];ratios=[0.5];focused=true;parked=false};1,{levels=[SideBySide,Second];ratios=[0.5];focused=false;parked=false}]}
+            editable.addGroup editGroupA;editable.addGroup editGroupB;editable.ensureIdentity()
+            let editableRaw=editable.serialize()
+            editableRaw.["vendor.workspace"]<-JValue("keep")
+            editableRaw.["groups"].[0].["vendor.group"]<-JValue(7)
+            editableRaw.["groups"].[0].["windows"].[0].["vendor.slot"]<-JValue("keep")
+            let editable=Workspace.deserialize editableRaw
+            migrationModel.addWorkspace editable
+            let first=migrationModel.groupEdits editable
+            migrationModel.rearrangeGroups(editable,[{first.[0] with slots=List.rev first.[0].slots};first.[1]])
+            let reordered=editable.serialize()
+            let reorderedPanes=WorkspaceDocument.objects (reordered.["groups"].[0].["split"] :?> JObject) "panes"
+            let reorderedIds=reorderedPanes |> List.map(fun pane -> pane.["slotId"].Value<string>())
+            let slotText (SlotId id)=id.ToString("D")
+            let reorderedWindows=WorkspaceDocument.objects (reordered.["groups"].[0] :?> JObject) "windows" |> List.map(fun slot -> slot.["slotId"].Value<string>())
+            check (reorderedWindows=[slotText editB.slotId.Value;slotText editA.slotId.Value] &&
+                   reorderedIds=[slotText editA.slotId.Value;slotText editB.slotId.Value] && reordered.["vendor.workspace"].Value<string>()="keep" && reordered.["groups"].[0].["vendor.group"].Value<int>()=7)
+                  "Saved-group reorder lost stable split references or unknown workspace/group JSON"
+            let after=migrationModel.groupEdits editable
+            migrationModel.rearrangeGroups(editable,[{after.[0] with slots=[editA.slotId.Value;editC.slotId.Value]};{groupId=None;name="Saved C";slots=[editB.slotId.Value]}])
+            let moved=editable.serialize()
+            let movedSlots=WorkspaceDocument.objects moved "groups" |> List.map(fun group ->
+                WorkspaceDocument.objects group "windows" |> List.map(fun slot -> slot.["slotId"].Value<string>()))
+            check (movedSlots=[[slotText editA.slotId.Value;slotText editC.slotId.Value];[slotText editB.slotId.Value]])
+                  "Saved-group editor did not preserve the requested group and slot order"
+            check (isNull moved.["groups"].[0].["split"] && moved.["groups"].[0].["windows"].[0].["vendor.slot"].Value<string>()="keep")
+                  "Moving a split pane kept an invalid split or discarded unknown slot JSON"
             let migrationWorkspace=migrationModel.workspaces.list |> List.find(fun ws -> ws.name="A")
             let migrationSlot=(migrationWorkspace.groups.head :?> WorkspaceGroup).windows.head :?> WorkspaceWindow
             migrationSlot.launchTarget<-None

@@ -1350,6 +1350,8 @@ otepad.exe"]},
             // Empty, it says what goes there.
             let emptyTree = card.Controls |> Seq.cast<Control> |> Seq.pick(function :? SettingsTreeList as list -> Some list | _ -> None)
             assertTrue (emptyTree.Roots.Count=0 && emptyTree.EmptyText=tr Strings.AppRules.noGroups) "An empty Groups across apps does not say what goes there"
+            let convert=descendants empty |> Seq.pick(function :? Button as button when button.Name="save-group-workspace" -> Some button | _ -> None)
+            assertTrue (not convert.Enabled) "Workspace conversion is enabled without a selected rule group"
             empty.CreateControl()
             use emptyImage = new Bitmap(empty.Width,empty.Height)
             empty.DrawToBitmap(emptyImage,Rectangle(Point.Empty,emptyImage.Size))
@@ -1451,6 +1453,8 @@ otepad.exe"]},
                     && tree.Roots.[0].Children.Count=0 && tree.Roots.[0].Chips.Length=1 && tree.Roots.[0].ChipMenu && not tree.Roots.[0].Chips.Head.Removable
                     && tree.Roots.[0].Chips.Head.Text=IO.Path.GetFileName selectedPath)
                    "An app was not added to its group as a chip on the group's row"
+        let convert=descendants groupView |> Seq.pick(function :? Button as button when button.Name="save-group-workspace" -> Some button | _ -> None)
+        assertTrue convert.Enabled "A selected rule group with an enabled member cannot be saved as a workspace"
         clickAdd tree.Roots.[0]
         assertTrue (menu.Shown |> Array.forall(fun path -> not(AppIdentity.same path selectedPath)) && saved().Length=1)
                    "The app list offered an app the group has already, or opening it changed the group"
@@ -1752,6 +1756,31 @@ otepad.exe"]},
                    "Ungrouping a group made by hand did not forget it, kept its row, or left its empty panel up"
         form.Close()
         rules.Value <- filter
+    // The saved-workspace editor starts from persisted groups, including closed slots, and its
+    // move operation changes that definition rather than opening the live desktop editor.
+    let workspace=Workspace(name="Saved editor")
+    let groupA,groupB=WorkspaceGroup(name="Saved A"),WorkspaceGroup(name="Saved B")
+    let slot (name:string) : WorkspaceWindow =
+        let value=WorkspaceWindow()
+        value.name<-name
+        value.title<-name
+        value.processPath <- @"C:\fixture.exe"
+        value.zorder<-0
+        value.matchType<-WorkspaceWindowTitleMatchType.ExactMatch
+        value.ensureIdentity()
+        value
+    let slotA,slotB,slotC=slot "A",slot "B",slot "C"
+    groupA.addWindow slotA;groupA.addWindow slotB;groupB.addWindow slotC
+    workspace.addGroup groupA;workspace.addGroup groupB;workspace.ensureIdentity()
+    let initial=[{groupId=groupA.groupId;name=groupA.name;slots=[slotA.slotId.Value;slotB.slotId.Value]};
+                 {groupId=groupB.groupId;name=groupB.name;slots=[slotC.slotId.Value]}]
+    use savedEditor=new WorkspaceGroupsDialog(workspace,initial)
+    savedEditor.MoveSlot(slotB.slotId.Value,1,1)
+    assertTrue (savedEditor.Edits |> List.map(fun group -> group.slots) = [[slotA.slotId.Value];[slotC.slotId.Value;slotB.slotId.Value]])
+               "The saved-workspace editor rebuilt live rows or lost the persisted slot order"
+    savedEditor.MoveSlot(slotA.slotId.Value,0,0)
+    assertTrue (savedEditor.Edits |> List.map(fun group -> group.slots) = [[slotA.slotId.Value];[slotC.slotId.Value;slotB.slotId.Value]])
+               "Dropping a group's sole saved slot on its own row removed or moved the group"
     printfn "PASS: input validation, no-op changes, HSV colours, repeated popup dismissal, shortcut recording, grouping rule editors and light/dark renders."
 
 TestInit.run main
