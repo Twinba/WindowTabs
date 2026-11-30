@@ -665,7 +665,7 @@ let main() =
     finally Marshal.ReleaseComObject shell |> ignore
     let scriptTarget={arguments=[shortcutResource];workingDirectory=shortcutDirectory;identityArgument=shortcutResource;requiresConfirmation=false}
     let preferred=WorkspaceTargets.preferredShortcut sharedHost scriptTarget |> Option.get
-    check (WorkspaceTargets.shortcutPath preferred=Some shortcutFile && WorkspaceTargetEditor.values directExecutable (Some preferred)=(8,shortcutFile,"","") &&
+    check (WorkspaceTargets.shortcutPath preferred=Some shortcutFile && WorkspaceTargetEditor.values directExecutable (Some preferred)=(8,shortcutFile,shortcutResource,"") &&
            WorkspaceTargets.shortcutWindowReceiptCurrent [] sharedHost "Shortcut Tool" preferred sharedHost "Shortcut Tool" [shortcutResource] {hwnd=IntPtr 51;pid=9;processStarted=11L;generation=1L})
           "An exact adjacent Shell shortcut was not retained as the script launcher"
     let shortcutObservation={hwnd=IntPtr 51;pid=9;processStarted=11L;generation=1L}
@@ -674,7 +674,6 @@ let main() =
            not(WorkspaceTargets.shortcutWindowReceiptCurrent [shortcutObservation] sharedHost "Shortcut Tool" preferred sharedHost "Shortcut Tool" [shortcutResource] shortcutObservation))
           "A wrong-image, wrong-script or pre-existing window satisfied the shortcut receipt"
     WorkspaceTargets.validateProgram directExecutable preferred
-    Directory.Delete(targetDirectory,true)
     check (WorkspaceTargets.arguments ""=[] && WorkspaceTargets.arguments null=[]) "Unverifiable command line was interpreted as this process"
     check (WorkspaceTargets.mayShareProfile @"C:\one\chrome.exe" @"D:\two\CHROME.EXE" false) "Another Chrome installation bypassed the implicit-profile gate"
     check (WorkspaceTargets.mayShareProfile @"C:\Code.exe" @"D:\Code-Insiders.exe" false) "Another VS Code installation bypassed the implicit-profile gate"
@@ -1128,7 +1127,7 @@ let main() =
                 savePicker form) (fun () -> WorkspaceDialogs.pick pickerOwner "Synthetic window selection" ["A",1;"C",3] (fun value -> previewed <- Some value) None)
             check (chosen=Some("",[3]) && previewed=Some 3) "Window picker selected or previewed an unchosen item"
             let desktopThread=WorkspaceTargets.codexThread(Guid.NewGuid().ToString("D"))
-            for executable,target,expected in ["Code.exe",{code with arguments="--custom-switch"::code.arguments},0;"notepad++.exe",session,4;"wt.exe",terminal,5;"wt.exe",codex,6;"ChatGPT.exe",desktopThread,7] do
+            for executable,target,expected in ["Code.exe",{code with arguments="--custom-switch"::code.arguments},0;"notepad++.exe",session,4;"wt.exe",terminal,5;"wt.exe",codex,6;"ChatGPT.exe",desktopThread,7;directExecutable,preferred,8] do
                 let slot = WorkspaceWindow(processPath=executable,title="Old title")
                 slot.launchTarget <- Some target
                 let mutable edited = None
@@ -1141,6 +1140,23 @@ let main() =
                     (buttons.Controls.[0] :?> Button).PerformClick())
                     (fun () -> WorkspaceDialogs.configure pickerOwner slot (fun result -> edited <- Some result))
                 check (shownKind=expected && edited=Some(executable,"New title",target)) "Target editor changed a custom/project/session/profile target when only its title changed"
+            let missingShortcutSlot=WorkspaceWindow(processPath=sharedHost,title="Shortcut Tool")
+            let mutable configuredShortcut=None
+            withModal (tr Strings.Workspaces.configureTarget) (fun form ->
+                let table=form.Controls.[0] :?> TableLayoutPanel
+                let kinds=table.GetControlFromPosition(1,0) :?> ComboBox
+                kinds.SelectedIndex<-8
+                let launcherHost=table.GetControlFromPosition(1,2) :?> TableLayoutPanel
+                let identityHost=table.GetControlFromPosition(1,3) :?> TableLayoutPanel
+                (launcherHost.GetControlFromPosition(0,0) :?> TextBox).Text<-shortcutFile
+                (identityHost.GetControlFromPosition(0,0) :?> TextBox).Text<-shortcutResource
+                check (launcherHost.GetControlFromPosition(1,0).Visible && identityHost.GetControlFromPosition(1,0).Visible)
+                      "Shortcut browse controls were hidden while configuring a missing target"
+                let buttons=table.GetControlFromPosition(0,7) :?> FlowLayoutPanel
+                (buttons.Controls.[0] :?> Button).PerformClick())
+                (fun () -> WorkspaceDialogs.configure pickerOwner missingShortcutSlot (fun result -> configuredShortcut<-Some result))
+            check (configuredShortcut=Some(sharedHost,"Shortcut Tool",preferred))
+                  "A missing shortcut target could not be entered from the workspace editor"
             model.saveSessionNow()
             check (isNull api.root.["session"].["workspaceId"] && api.root.["workspaceSchemaVersion"].Value<int>()=4) "Session acquired named identities or changed the catalog schema"
             // Open B's synthetic peer through the launcher, then make its context unreadable.
@@ -1426,7 +1442,9 @@ let main() =
                 (info :> IGroup).destroy()
             for form in forms do form.Dispose()
         printfn "PASS: %d runtime ownership, named restore, lifecycle, merge and shortcut assertions." assertions
-    finally Environment.CurrentDirectory <- previousDirectory
+    finally
+        if Directory.Exists targetDirectory then Directory.Delete(targetDirectory,true)
+        Environment.CurrentDirectory <- previousDirectory
 #if COMPANION_CONTRACTS
 let companionOnly() =
     let directory=Path.Combine(__SOURCE_DIRECTORY__,"Debug","companion-contracts-"+Guid.NewGuid().ToString("N"))

@@ -1219,6 +1219,10 @@ module Strings =
 
     module Workspaces =
         let windowsShortcut = { en="Windows shortcut"; zh="Windows 快捷方式"; ja="Windows ショートカット"; ar="اختصار Windows"; ko="Windows 바로 가기" }
+        let scriptIdentity = { en="Expected script file"; zh="预期脚本文件"; ja="想定するスクリプトファイル"; ar="ملف البرنامج النصي المتوقع"; ko="예상 스크립트 파일" }
+        let browseFile = { en="Browse…"; zh="浏览…"; ja="参照…"; ar="استعراض…"; ko="찾아보기…" }
+        let shortcutFiles = { en="Windows shortcuts (*.lnk)|*.lnk"; zh="Windows 快捷方式 (*.lnk)|*.lnk"; ja="Windows ショートカット (*.lnk)|*.lnk"; ar="اختصارات Windows (*.lnk)|*.lnk"; ko="Windows 바로 가기 (*.lnk)|*.lnk" }
+        let scriptFiles = { en="Script files|*.py;*.pyw;*.js;*.cmd;*.bat;*.ps1;*.vbs|All files|*.*"; zh="脚本文件|*.py;*.pyw;*.js;*.cmd;*.bat;*.ps1;*.vbs|所有文件|*.*"; ja="スクリプトファイル|*.py;*.pyw;*.js;*.cmd;*.bat;*.ps1;*.vbs|すべてのファイル|*.*"; ar="ملفات البرامج النصية|*.py;*.pyw;*.js;*.cmd;*.bat;*.ps1;*.vbs|كل الملفات|*.*"; ko="스크립트 파일|*.py;*.pyw;*.js;*.cmd;*.bat;*.ps1;*.vbs|모든 파일|*.*" }
         let chooseGroups = { en="Choose groups to save"; zh="选择要保存的分组"; ja="保存するグループを選択"; ar="اختيار المجموعات للحفظ"; ko="저장할 그룹 선택" }
         let chooseWindows = { en="Choose unassigned windows"; zh="选择未分配的窗口"; ja="未割り当てのウィンドウを選択"; ar="اختيار النوافذ غير المعينة"; ko="미지정 창 선택" }
         let previewWindow = { en="Show selected window"; zh="显示所选窗口"; ja="選択したウィンドウを表示"; ar="عرض النافذة المحددة"; ko="선택한 창 표시" }

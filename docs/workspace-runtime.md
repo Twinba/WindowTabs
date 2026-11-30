@@ -147,6 +147,10 @@ observed interpreter directly. The target retains the original script identity. 
 requires a fresh exact-title window that was absent from the pre-launch inventory, the same
 host image family and the same script argument; a wrong-image, wrong-script or pre-existing
 lookalike is not acquired.
+If automatic discovery finds no link, **Configure opening** offers **Windows
+shortcut**. The user can browse for or replace both the `.lnk` launcher and the
+expected script file. Both files must exist; the script remains the receipt
+identity, so selecting a launcher never relaxes window assignment to title alone.
 VS Code and Notepad++ are normalized through their existing verified builders. An
 unreadable command line or a shared host without a concrete resource remains blocked.
 Adding, binding, merging or recovering a live claimed slot also backfills the target,

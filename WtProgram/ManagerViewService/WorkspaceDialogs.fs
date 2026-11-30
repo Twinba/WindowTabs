@@ -1,6 +1,7 @@
 namespace Bemo
 open System
 open System.Drawing
+open System.IO
 open System.Windows.Forms
 
 type IncompleteWorkspaceChoice = CompleteWorkspace | DeleteWorkspace | KeepWorkspace
@@ -91,12 +92,29 @@ module WorkspaceDialogs =
         fields.[1].Text <- resource
         fields.[2].Text <- profile
         fields.[3].Text <- directory
+        let browseButtons = [|1;2|] |> Array.map(fun index ->
+            let button=SettingsUi.button (tr Strings.Workspaces.browseFile)
+            button.AutoSize<-true
+            button.Click.Add(fun _ ->
+                let filter=if index=1 then Strings.Workspaces.shortcutFiles else Strings.Workspaces.scriptFiles
+                use dialog=new OpenFileDialog(Filter=Localization.plain filter,CheckFileExists=true)
+                let current=fields.[index].Text.Trim()
+                if Path.IsPathRooted current then dialog.InitialDirectory<-Path.GetDirectoryName current
+                if dialog.ShowDialog(form)=DialogResult.OK then fields.[index].Text<-dialog.FileName)
+            button)
+        let fileHost index =
+            let host=new TableLayoutPanel(Dock=DockStyle.Fill,ColumnCount=2,Margin=Padding(0))
+            host.ColumnStyles.Add(ColumnStyle(SizeType.Percent,100.0f)) |> ignore
+            host.ColumnStyles.Add(ColumnStyle(SizeType.AutoSize)) |> ignore
+            host.Controls.Add(fields.[index],0,0)
+            host.Controls.Add(browseButtons.[index-1],1,0)
+            host :> Control
         table.Controls.Add(new Label(Text=tr Strings.Workspaces.application,AutoSize=true),0,0)
         table.Controls.Add(kinds,1,0)
         for index in 0..4 do
             table.RowStyles.Add(RowStyle(SizeType.Absolute,float32(Dpi.scale 45))) |> ignore
             table.Controls.Add(labels.[index],0,index+1)
-            table.Controls.Add(fields.[index],1,index+1)
+            table.Controls.Add((if index=1 || index=2 then fileHost index else fields.[index] :> Control),1,index+1)
         let hint = new Label(AutoSize=true,Dock=DockStyle.Fill,UseMnemonic=false)
         table.Controls.Add(hint,0,6)
         table.SetColumnSpan(hint,2)
@@ -107,9 +125,11 @@ module WorkspaceDialogs =
         kinds.SelectedIndexChanged.Add(fun _ ->
             let kind = kinds.SelectedIndex
             fields.[1].Enabled <- kind<>5
-            fields.[2].Enabled <- kind<3 || kind=5 || kind=6
+            fields.[2].Enabled <- kind<3 || kind=5 || kind=6 || kind=8
             fields.[3].Enabled <- kind=5 || kind=6
-            labels.[2].Text <- tr (if kind=6 then Strings.Workspaces.codexExecutable elif kind=5 then Strings.Workspaces.terminalProfile else Strings.Workspaces.profile)
+            browseButtons.[0].Visible <- (kind=8)
+            browseButtons.[1].Visible <- (kind=8)
+            labels.[2].Text <- tr (if kind=8 then Strings.Workspaces.scriptIdentity elif kind=6 then Strings.Workspaces.codexExecutable elif kind=5 then Strings.Workspaces.terminalProfile else Strings.Workspaces.profile)
             hint.Text <- if kind=7 then tr Strings.Workspaces.codexThreadHint else "")
         kinds.SelectedIndex <- initialKind
         let launchFields() = fields.[1..3] |> Array.map(fun field -> field.Text.Trim())
@@ -133,9 +153,7 @@ module WorkspaceDialogs =
                       | 5 -> WorkspaceTargets.terminal directory profile
                       | 6 -> WorkspaceTargets.codexSession directory profile resource
                       | 7 -> WorkspaceTargets.codexThread resource
-                      | _ ->
-                          let identity = slot.launchTarget |> Option.map(fun target -> target.identityArgument) |> Option.defaultValue ""
-                          WorkspaceTargets.shortcut resource identity
+                      | _ -> WorkspaceTargets.shortcut resource profile
                 saveTarget(fields.[0].Text.Trim(),fields.[4].Text,target)
                 form.DialogResult <- DialogResult.OK
             with error -> Alert.show AlertKind.Warning (tr Strings.Workspaces.invalidSetting) error.Message)

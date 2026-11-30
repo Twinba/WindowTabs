@@ -395,7 +395,7 @@ module WorkspaceTargetEditor =
         let executable = IO.Path.GetFileName(executable).ToLowerInvariant()
         match target with
         | None -> (if executable="chatgpt.exe" then 7 elif executable.Contains("chrome") then 1 elif executable.Contains("notepad++") then 3 elif executable.Contains("terminal") || executable="wt.exe" then 5 else 0),"","",""
-        | Some target when (WorkspaceTargets.shortcutPath target).IsSome -> 8,(WorkspaceTargets.shortcutPath target).Value,"",""
+        | Some target when (WorkspaceTargets.shortcutPath target).IsSome -> 8,(WorkspaceTargets.shortcutPath target).Value,target.identityArgument,""
         | Some target ->
             let args = target.arguments
             let after flag = args |> List.tryFindIndex((=) flag) |> Option.bind(fun index -> args |> List.tryItem(index+1)) |> Option.defaultValue ""
